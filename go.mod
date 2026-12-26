@@ -1,6 +1,6 @@
 module github.com/GeorgeQLe/envbank
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/mattn/go-isatty v0.0.24
