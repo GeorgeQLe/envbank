@@ -1,5 +1,40 @@
 # History
 
+## 2026-11-06
+
+- Reconciled the current task list with merged protected computer use, agent
+  broker and agent setup work, and the reviewed heads of the unmerged Vercel/
+  hooks, XPC owner-input, authorized-agent and cross-device-relay branches.
+- Kept source completion, historical branch tests and integrated physical/
+  provider qualification distinct. Retained Cloudflare migration and live
+  provider gates, plus the unresolved prioritization decision.
+- Focused local Go checks passed at main `0375809` for the broker, owner-input,
+  setup, protected-fill, native-host and CLI packages. No real-vault or
+  live-provider acceptance was performed by this status audit.
+
+## 2026-08-16
+
+- Added the Cloudflare EnvBank staging runtime with one SQLite-backed Durable
+  Object per vault, v1 signed-request verification, transactional replay and
+  mutation state, and a Worker-local protocol golden vector.
+- Added encrypted client-config v2 for Cloudflare Access service credentials,
+  transparent unlocked v1 migration, bind/rotate/remove commands, bootstrap
+  credential intake, and authenticated redirect refusal.
+- Added exact Cloudflare account/zone/script binding plus atomic undeployed
+  Worker-version staging, staged binding-name verification, separately
+  confirmed promotion, three health checks over at least 30 seconds, automatic
+  rollback, and encrypted deployment evidence.
+- Added a marker-gated Cloudflare live acceptance probe and migration runbook;
+  retained the legacy Go/Docker/Railway surfaces until parity, migration,
+  staging, seven-day observation, and restore gates are complete.
+- Verified the Go suite and vet, extension tests, Worker typecheck and protocol
+  test, Wrangler dry-run and local Durable Object smoke, diff hygiene, and the
+  secret-scan regression. No live Cloudflare resource was changed.
+- Remediated pre-merge CodeQL and review findings by using domain-separated
+  HMAC for opaque Keychain accounts, verifying desired binding absence,
+  restricting Access-bearing health checks to the configured origin, and
+  pruning Durable Object audit events to the legacy age and count limits.
+
 ## 2026-08-15
 
 - Completed the real Chrome for Testing production-native-host acceptance with

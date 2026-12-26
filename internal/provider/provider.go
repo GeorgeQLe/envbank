@@ -61,6 +61,7 @@ type VariableMetadata struct {
 type MetadataState struct {
 	Target    Target                                 `json:"target"`
 	Variables map[string]map[string]VariableMetadata `json:"variables"`
+	Revision  string                                 `json:"revision,omitempty"`
 }
 
 type secretValue struct {
@@ -88,13 +89,16 @@ func (SecretValue) MarshalJSON() ([]byte, error) {
 }
 
 type WriteRequest struct {
-	Operation      string `json:"operation"`
-	Target         Target `json:"target"`
-	Service        string `json:"service"`
-	ServiceID      string `json:"service_id"`
-	Name           string `json:"name"`
-	IdempotencyKey string `json:"idempotency_key,omitempty"`
-	secret         SecretValue
+	// ExpectedMetadataRevision is a non-secret optimistic precondition. It is
+	// checked by adapters that can fingerprint metadata; it is not a provider CAS.
+	ExpectedMetadataRevision string `json:"expected_metadata_revision,omitempty"`
+	Operation                string `json:"operation"`
+	Target                   Target `json:"target"`
+	Service                  string `json:"service"`
+	ServiceID                string `json:"service_id"`
+	Name                     string `json:"name"`
+	IdempotencyKey           string `json:"idempotency_key,omitempty"`
+	secret                   SecretValue
 }
 
 func NewWriteRequest(operation string, target Target, service, serviceID, name,
@@ -138,19 +142,25 @@ func (request WriteRequest) String() string {
 }
 
 type VerifyRequest struct {
-	Target    Target `json:"target"`
-	Service   string `json:"service"`
-	ServiceID string `json:"service_id"`
-	Name      string `json:"name"`
-	WriteKey  string `json:"write_key,omitempty"`
+	Target              Target   `json:"target"`
+	Service             string   `json:"service"`
+	ServiceID           string   `json:"service_id"`
+	Name                string   `json:"name"`
+	WriteKey            string   `json:"write_key,omitempty"`
+	ProviderOperationID string   `json:"provider_operation_id,omitempty"`
+	ExpectedPresence    Presence `json:"expected_presence,omitempty"`
 }
 
 type WriteEvidence struct {
+	MetadataRevision    string `json:"metadata_revision,omitempty"`
 	ProviderOperationID string `json:"provider_operation_id,omitempty"`
 	CommittedAt         string `json:"committed_at"`
 }
 
 func (evidence WriteEvidence) Validate() error {
+	if evidence.MetadataRevision != "" && !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(evidence.MetadataRevision) {
+		return errors.New("provider metadata revision invalid")
+	}
 	if evidence.ProviderOperationID != "" &&
 		(len(evidence.ProviderOperationID) > 128 || !safeCode.MatchString(evidence.ProviderOperationID)) {
 		return errors.New("provider write evidence ID is invalid")
@@ -198,6 +208,14 @@ type Adapter interface {
 	Inspect(context.Context, Target) (MetadataState, error)
 	Write(context.Context, WriteRequest) (WriteEvidence, error)
 	Verify(context.Context, VerifyRequest) (VerifyEvidence, error)
+}
+
+// AtomicBatchAdapter stages a complete set of bindings in one provider
+// operation. Cloudflare uses this to create one undeployed Worker version;
+// adapters implementing it are never called through Write for that batch.
+type AtomicBatchAdapter interface {
+	Adapter
+	Stage(context.Context, []WriteRequest) (WriteEvidence, error)
 }
 
 type RetryClass string

@@ -29,7 +29,6 @@ import (
 	"github.com/GeorgeQLe/envbank/internal/contract"
 	"github.com/GeorgeQLe/envbank/internal/intake"
 	"github.com/GeorgeQLe/envbank/internal/keychain"
-	"github.com/GeorgeQLe/envbank/internal/mcpserver"
 	"github.com/GeorgeQLe/envbank/internal/nativehost"
 	"github.com/GeorgeQLe/envbank/internal/password"
 	"github.com/GeorgeQLe/envbank/internal/protocol"
@@ -138,8 +137,26 @@ func run(args []string) error {
 		return bundleCommand(args[1:])
 	case "railway":
 		return railwayCommand(args[1:])
+	case "vercel":
+		return vercelCommand(args[1:])
+	case "rotation":
+		return rotationCommand(args[1:])
+	case "owner-approval":
+		return ownerApprovalCommand(args[1:])
+	case "access":
+		return accessCommand(args[1:])
+	case "cloudflare":
+		return cloudflareCommand(args[1:])
 	case "mcp":
 		return mcpCommand(args[1:])
+	case "codex-hook":
+		return codexHookCommand(args[1:])
+	case "agent-broker":
+		return agentBrokerCommand(args[1:])
+	case "agent":
+		return agentCommand(args[1:])
+	case "setup":
+		return setupCommand(args[1:])
 	case "help", "-h", "--help":
 		usage()
 		return nil
@@ -155,8 +172,8 @@ func usage() {
 Usage:
   envbank version
   envbank serve [--listen 127.0.0.1:7337] [--database PATH]
-  envbank init --server URL --vault NAME --device NAME [auth flags]
-  envbank enroll-request --server URL --vault-id ID --device NAME [auth flags]
+  envbank init --server URL --vault NAME --device NAME [--access-credentials-stdin] [auth flags]
+  envbank enroll-request --server URL --vault-id ID --device NAME [--access-credentials-stdin] [auth flags]
   envbank enroll-list [auth flags]
   envbank enroll-approve --fingerprint HEX [auth flags] DEVICE_ID
   envbank enroll-accept [auth flags]
@@ -170,30 +187,59 @@ Usage:
   envbank get NAME [auth flags]
   envbank due [--notify] [auth flags]
   envbank run [auth flags] -- COMMAND [ARGS...]
+  envbank agent-broker [--socket PATH] [--idle-lock 30m] [--max-lifetime 12h] [auth flags]  # owner terminal
+  envbank setup plan --sync local_server|hosted --device-name NAME --backup-dir DIR [--vault-dir DIR] [--server URL]  # read-only
+  envbank setup status [--config PATH] [--socket PATH]                                                              # read-only
+  envbank agent names [--socket PATH]
+  envbank agent request --reason TEXT [--socket PATH] NAME
+  envbank agent run --secret NAME [--secret NAME] [--dir DIR] [--timeout S] [--socket PATH] -- COMMAND [ARGS...]
   envbank browser-allow [auth flags] NAME ORIGIN
   envbank browser-deny [auth flags] NAME ORIGIN
   envbank browser-origins [auth flags] NAME
   envbank keychain-store [auth flags]
-  envbank native-host [--config PATH]
-  envbank browser-install [--config PATH] [--profile-dir PATH]
+  envbank native-host [--config PATH] [--human-fill]
+  envbank browser-install [--config PATH] [--profile-dir PATH] [--human-fill]
   envbank browser-uninstall [--delete-keychain] [--profile-dir PATH]
   envbank recovery-export --output PATH --recovery-passphrase-file PATH [auth flags]
   envbank recovery-verify --artifact PATH [recovery auth flags]
   envbank recovery-list --artifact PATH [recovery auth flags]
   envbank recovery-get --artifact PATH [recovery auth flags] NAME
   envbank recovery-run --artifact PATH [recovery auth flags] -- COMMAND [ARGS...]
-  envbank recovery-restore --artifact PATH --server URL --vault NAME --device NAME [recovery auth flags] [auth flags]
+  envbank recovery-restore --artifact PATH --server URL --vault NAME --device NAME [--access-credentials-stdin] [recovery auth flags] [auth flags]
   envbank recovery-restore --resume --artifact PATH [recovery auth flags] [auth flags]
   envbank bundle check --manifest PATH
   envbank bundle prepare --manifest PATH [auth flags]  # missing imports from a JSON object on stdin
   envbank bundle prepare-exec --manifest PATH [--allow-env NAMES] [--source-sha256 HEX] [--source-timeout DURATION] [auth flags] -- /ABSOLUTE/SOURCE [SAFE ARGS...]
   envbank bundle status --manifest PATH [auth flags]
+  envbank access bind [auth flags]    # JSON credential from trusted stdin
+  envbank access rotate [auth flags]  # JSON credential from trusted stdin
+  envbank access remove [auth flags]
+  envbank cloudflare bind --manifest PATH [auth flags]  # API token from trusted stdin
+  envbank cloudflare plan --manifest PATH [auth flags]
+  envbank cloudflare apply --plan PLAN_ID --worker-module PATH [auth flags]
+  envbank cloudflare resume --operation OPERATION_ID --worker-module PATH [auth flags]
+  envbank cloudflare verify --operation OPERATION_ID [auth flags]
+  envbank cloudflare promote --operation OPERATION_ID --manifest PATH [auth flags]
+  envbank cloudflare rollback --operation OPERATION_ID [auth flags]
   envbank railway bind --manifest PATH [auth flags]  # project token from trusted stdin
   envbank railway plan --manifest PATH [auth flags]
   envbank railway apply --plan PLAN_ID [auth flags]
   envbank railway resume --operation OPERATION_ID [auth flags]
   envbank railway verify --bundle BUNDLE [auth flags]
-  envbank mcp serve  # local stdio; workflow tools only
+  envbank vercel bind --manifest PATH [auth flags]  # token from owner-controlled stdin
+  envbank vercel plan --manifest PATH [auth flags]
+  envbank vercel approve --manifest PATH --plan PLAN_ID --source-deployment ID --health-path /api/health [auth flags]
+  envbank vercel apply --manifest PATH --plan PLAN_ID [auth flags]
+  envbank vercel resume --manifest PATH --operation ID [auth flags]
+  envbank vercel status --manifest PATH --operation ID [auth flags]
+  envbank vercel rollback --manifest PATH --operation ID [auth flags]
+  envbank vercel accept --manifest PATH --plan PLAN_ID [auth flags]  # disposable Preview acceptance; see docs/vercel-acceptance.md
+  envbank owner-approval enroll [auth flags]  # owner-only, interactive; Secure Enclave key
+  envbank owner-approval status [auth flags]
+  envbank mcp serve [--agent-broker-socket PATH] [--no-agent-broker]  # local stdio; workflow tools + value-free envbank_secret_* tools
+  envbank mcp serve --manifest PATH [auth flags]  # Vercel workflow backend
+  envbank codex-hook pre-tool-use|post-tool-use --gate-dir PATH  # owner-installed Codex lifecycle hook; stdin payload
+  envbank codex-hook capabilities | init-gate --gate-dir PATH   # coverage statement; gate setup (installs nothing)
 
 Auth flags:
   --config PATH           encrypted device config
@@ -205,11 +251,106 @@ omitted, ENVBANK_RECOVERY_PASSPHRASE is used.
 `)
 }
 
+func accessCommand(args []string) error {
+	if len(args) == 0 {
+		return errors.New("access subcommand is required (supported: bind, rotate, remove)")
+	}
+	operation := args[0]
+	if operation != "bind" && operation != "rotate" && operation != "remove" {
+		return fmt.Errorf("unknown access subcommand %q", operation)
+	}
+	fs := flag.NewFlagSet("access "+operation, flag.ContinueOnError)
+	auth := addAuthFlags(fs)
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("access %s does not accept positional arguments", operation)
+	}
+	cfg, err := client.LoadConfig(auth.configPath)
+	if err != nil {
+		return err
+	}
+	passphrase, err := readPassphrase(auth.passphraseFile)
+	if err != nil {
+		return err
+	}
+	defer clearBytes(passphrase)
+	secrets, err := cfg.Unlock(passphrase)
+	if err != nil {
+		return err
+	}
+	existing := cfg.AccessCredentials()
+	switch operation {
+	case "bind":
+		if existing != nil {
+			return errors.New("Cloudflare Access credentials are already bound; use access rotate")
+		}
+		credentials, err := readAccessCredentials(os.Stdin)
+		if err != nil {
+			return err
+		}
+		if err := cfg.SetAccessCredentials(credentials); err != nil {
+			return err
+		}
+	case "rotate":
+		if existing == nil {
+			return errors.New("Cloudflare Access credentials are not bound; use access bind")
+		}
+		credentials, err := readAccessCredentials(os.Stdin)
+		if err != nil {
+			return err
+		}
+		if err := cfg.SetAccessCredentials(credentials); err != nil {
+			return err
+		}
+	case "remove":
+		if existing == nil {
+			return errors.New("Cloudflare Access credentials are not bound")
+		}
+		cfg.RemoveAccessCredentials()
+	}
+	if err := cfg.Lock(secrets, passphrase); err != nil {
+		return err
+	}
+	if err := cfg.Save(auth.configPath); err != nil {
+		return fmt.Errorf("save config: %w", err)
+	}
+	fmt.Printf("Cloudflare Access credentials %s\n", map[string]string{
+		"bind": "bound", "rotate": "rotated", "remove": "removed",
+	}[operation])
+	return nil
+}
+
+func readAccessCredentials(reader io.Reader) (client.AccessCredentials, error) {
+	decoder := json.NewDecoder(io.LimitReader(reader, 8<<10))
+	decoder.DisallowUnknownFields()
+	var credentials client.AccessCredentials
+	if err := decoder.Decode(&credentials); err != nil {
+		return client.AccessCredentials{}, errors.New("Cloudflare Access credentials must be supplied as trusted JSON stdin")
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return client.AccessCredentials{}, errors.New("Cloudflare Access credential input must contain one JSON object")
+	}
+	if err := credentials.Validate(); err != nil {
+		return client.AccessCredentials{}, err
+	}
+	return credentials, nil
+}
+
 func mcpCommand(args []string) error {
-	if len(args) != 1 || args[0] != "serve" {
+	if len(args) == 0 || args[0] != "serve" {
 		return errors.New("mcp subcommand is required (supported: serve)")
 	}
-	return (mcpserver.Server{}).Serve(context.Background(), os.Stdin, os.Stdout)
+	// `--manifest` selects the Vercel workflow backend; otherwise the default
+	// server with the value-free agent-broker tools.
+	for _, a := range args[1:] {
+		if a == "--manifest" || a == "-manifest" || strings.HasPrefix(a, "--manifest=") || strings.HasPrefix(a, "-manifest=") {
+			return vercelMCP(args[1:])
+		}
+	}
+	return mcpServe(args[1:])
 }
 
 var railwayCredentialStore keychain.Store = keychain.SystemStore{}
@@ -887,6 +1028,7 @@ func initialize(args []string) error {
 	serverURL := fs.String("server", "", "sync service URL")
 	vaultName := fs.String("vault", "", "vault name")
 	deviceName := fs.String("device", "", "device name")
+	accessStdin := fs.Bool("access-credentials-stdin", false, "read Cloudflare Access JSON from trusted stdin")
 	auth := addAuthFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -903,32 +1045,57 @@ func initialize(args []string) error {
 	if err != nil {
 		return err
 	}
-	keys, err := secure.NewDeviceKeys()
+	access, err := bootstrapAccessCredentials(*accessStdin)
 	if err != nil {
 		return err
+	}
+	_, _, vaultID, fingerprint, err := createVaultDevice(*serverURL, *vaultName, *deviceName, passphrase, access, auth.configPath)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("vault %s initialized; device fingerprint %s\n", vaultID, fingerprint)
+	return nil
+}
+
+// createVaultDevice creates a vault on the server with a fresh device identity
+// and saves the passphrase-encrypted config. It returns the unlocked API and
+// vault key so a caller (the setup broker) can use the vault immediately.
+func createVaultDevice(serverURL, vaultName, deviceName string, passphrase []byte, access *client.AccessCredentials, configPath string) (*client.API, []byte, string, string, error) {
+	fail := func(err error) (*client.API, []byte, string, string, error) { return nil, nil, "", "", err }
+	keys, err := secure.NewDeviceKeys()
+	if err != nil {
+		return fail(err)
 	}
 	vaultKey, err := secure.RandomBytes(32)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	keys.Secrets.VaultKey = secure.Encode(vaultKey)
-	api := client.NewAPI(*serverURL)
-	created, err := api.CreateVault(*vaultName, protocol.PublicDevice{
-		Name: *deviceName, SigningPublic: keys.SigningPublic, WrappingPublic: keys.WrappingPublic,
+	api := client.NewAPI(serverURL)
+	api.Access = access
+	created, err := api.CreateVault(vaultName, protocol.PublicDevice{
+		Name: deviceName, SigningPublic: keys.SigningPublic, WrappingPublic: keys.WrappingPublic,
 	})
 	if err != nil {
-		return err
+		return fail(err)
 	}
-	cfg, err := client.NewConfig(*serverURL, created.VaultID, created.DeviceID, *deviceName, keys, passphrase)
+	cfg, err := client.NewConfig(serverURL, created.VaultID, created.DeviceID, deviceName, keys, passphrase)
 	if err != nil {
-		return err
+		return fail(err)
 	}
-	if err := cfg.Save(auth.configPath); err != nil {
-		return fmt.Errorf("vault was created but local config could not be saved: %w", err)
+	if access != nil {
+		if err := cfg.SetAccessCredentials(*access); err != nil {
+			return fail(err)
+		}
+		if err := cfg.Lock(keys.Secrets, passphrase); err != nil {
+			return fail(err)
+		}
 	}
-	fmt.Printf("vault %s initialized; device fingerprint %s\n",
-		created.VaultID, secure.PublicFingerprint(keys.SigningPublic, keys.WrappingPublic))
-	return nil
+	if err := cfg.Save(configPath); err != nil {
+		return fail(fmt.Errorf("vault was created but local config could not be saved: %w", err))
+	}
+	api.Config, api.Secrets = cfg, keys.Secrets
+	return api, vaultKey, created.VaultID, secure.PublicFingerprint(keys.SigningPublic, keys.WrappingPublic), nil
 }
 
 func enrollRequest(args []string) error {
@@ -936,6 +1103,7 @@ func enrollRequest(args []string) error {
 	serverURL := fs.String("server", "", "sync service URL")
 	vaultID := fs.String("vault-id", "", "existing vault ID")
 	deviceName := fs.String("device", "", "device name")
+	accessStdin := fs.Bool("access-credentials-stdin", false, "read Cloudflare Access JSON from trusted stdin")
 	auth := addAuthFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -950,11 +1118,16 @@ func enrollRequest(args []string) error {
 	if err != nil {
 		return err
 	}
+	access, err := bootstrapAccessCredentials(*accessStdin)
+	if err != nil {
+		return err
+	}
 	keys, err := secure.NewDeviceKeys()
 	if err != nil {
 		return err
 	}
 	api := client.NewAPI(*serverURL)
+	api.Access = access
 	status, err := api.RequestEnrollment(*vaultID, protocol.EnrollmentRequest{
 		Name: *deviceName, SigningPublic: keys.SigningPublic, WrappingPublic: keys.WrappingPublic,
 	})
@@ -965,12 +1138,31 @@ func enrollRequest(args []string) error {
 	if err != nil {
 		return err
 	}
+	if access != nil {
+		if err := cfg.SetAccessCredentials(*access); err != nil {
+			return err
+		}
+		if err := cfg.Lock(keys.Secrets, passphrase); err != nil {
+			return err
+		}
+	}
 	if err := cfg.Save(auth.configPath); err != nil {
 		return fmt.Errorf("enrollment was requested but local config could not be saved: %w", err)
 	}
 	fmt.Printf("enrollment requested for device %s\nfingerprint: %s\n",
 		status.Device.ID, status.Device.Fingerprint)
 	return nil
+}
+
+func bootstrapAccessCredentials(enabled bool) (*client.AccessCredentials, error) {
+	if !enabled {
+		return nil, nil
+	}
+	credentials, err := readAccessCredentials(os.Stdin)
+	if err != nil {
+		return nil, err
+	}
+	return &credentials, nil
 }
 
 func enrollList(args []string) error {
@@ -1289,18 +1481,31 @@ func setSecret(args []string, rotate bool) error {
 	if err != nil {
 		return err
 	}
-	encrypted, err := api.ListRecords()
+	record, err := putSecretValue(api, vaultKey, fs.Arg(0), value, *rotateDays)
 	if err != nil {
 		return err
+	}
+	action := "stored"
+	if rotate {
+		action = "rotated with a generated value"
+	}
+	fmt.Printf("%s %s (revision %d)\n", record.Name, action, record.Revision)
+	return nil
+}
+
+// putSecretValue stores one value as a new revision of NAME, preserving the
+// existing record's metadata. rotateDays < 0 keeps the current interval.
+func putSecretValue(api *client.API, vaultKey []byte, name, value string, rotateDays int) (protocol.SecretRecord, error) {
+	encrypted, err := api.ListRecords()
+	if err != nil {
+		return protocol.SecretRecord{}, err
 	}
 	records, err := client.DecryptRecords(api.Config.VaultID, vaultKey, encrypted)
 	if err != nil {
-		return err
+		return protocol.SecretRecord{}, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	record := protocol.SecretRecord{
-		Name: fs.Arg(0), Value: value, CreatedAt: now, RotatedAt: now, Revision: 1,
-	}
+	record := protocol.SecretRecord{Name: name, Value: value, CreatedAt: now, RotatedAt: now, Revision: 1}
 	var expected int64
 	for _, existing := range records {
 		if existing.Name == record.Name {
@@ -1312,22 +1517,17 @@ func setSecret(args []string, rotate bool) error {
 			break
 		}
 	}
-	if *rotateDays >= 0 {
-		record.RotateEveryDays = *rotateDays
+	if rotateDays >= 0 {
+		record.RotateEveryDays = rotateDays
 	}
 	id, blob, err := client.EncryptRecord(api.Config.VaultID, vaultKey, record)
 	if err != nil {
-		return err
+		return protocol.SecretRecord{}, err
 	}
 	if _, err := api.PutRecord(id, protocol.PutRecordRequest{ExpectedRevision: expected, Blob: blob}); err != nil {
-		return err
+		return protocol.SecretRecord{}, err
 	}
-	action := "stored"
-	if rotate {
-		action = "rotated with a generated value"
-	}
-	fmt.Printf("%s %s (revision %d)\n", record.Name, action, record.Revision)
-	return nil
+	return record, nil
 }
 
 func generatePassword(args []string) error {
@@ -1588,6 +1788,12 @@ func unlockedAPIWithPassphrase(auth *authFlags) (*client.API, secure.DeviceSecre
 	api := client.NewAPI(cfg.Server)
 	api.Config = cfg
 	api.Secrets = secrets
+	api.Access = cfg.AccessCredentials()
+	if cfg.Migrated() {
+		if err := cfg.Save(auth.configPath); err != nil {
+			return nil, secure.DeviceSecrets{}, nil, fmt.Errorf("save migrated config: %w", err)
+		}
+	}
 	return api, secrets, passphrase, nil
 }
 
@@ -1735,11 +1941,15 @@ func keychainStore(args []string) error {
 func runNativeHost(args []string) error {
 	fs := flag.NewFlagSet("native-host", flag.ContinueOnError)
 	configPath := fs.String("config", "", "encrypted device config (normally read from browser locator)")
+	humanFill := fs.Bool("human-fill", false, "explicitly enable ordinary human filling (not safe for computer use)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("native-host accepts no positional arguments")
+	}
+	if *humanFill && *configPath == "" {
+		return errors.New("direct human-fill mode requires an explicit --config path")
 	}
 	if *configPath == "" {
 		executable, err := os.Executable()
@@ -1750,13 +1960,54 @@ func runNativeHost(args []string) error {
 		if err != nil {
 			return errors.New("browser configuration locator is unavailable; run browser-install")
 		}
-		*configPath = strings.TrimSpace(string(locator))
+		binding, err := parseBrowserLocator(locator)
+		if err != nil {
+			return err
+		}
+		*configPath = binding.Config
+		*humanFill = binding.Mode == "human"
 	}
 	if *configPath == "" {
 		return errors.New("browser configuration locator is empty")
 	}
-	host := nativehost.New(*configPath, keychain.SystemStore{})
+	host := browserNativeHost(*configPath, *humanFill)
 	return host.Run(os.Stdin, os.Stdout)
+}
+
+// A missing controller must disable legacy release too. Only an explicit local
+// human-mode selection opts out; native messages cannot change this mode.
+func browserNativeHost(configPath string, humanFill bool) *nativehost.Host {
+	if humanFill {
+		return nativehost.New(configPath, keychain.SystemStore{})
+	}
+	return nativehost.NewForComputerUse(configPath, keychain.SystemStore{}, nil)
+}
+
+type browserLocator struct {
+	Config string `json:"config"`
+	Mode   string `json:"mode"`
+}
+
+func parseBrowserLocator(raw []byte) (browserLocator, error) {
+	binding := browserLocator{Mode: "computer-use"}
+	if len(raw) == 0 || len(raw) > 64<<10 {
+		return binding, errors.New("browser configuration locator is invalid")
+	}
+	text := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(text, "{") {
+		decoder := json.NewDecoder(strings.NewReader(text))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&binding) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			return browserLocator{}, errors.New("browser configuration locator is invalid")
+		}
+	} else {
+		// Old path-only locators do not constitute authorization for human mode.
+		binding.Config = text
+	}
+	if !filepath.IsAbs(binding.Config) || (binding.Mode != "computer-use" && binding.Mode != "human") {
+		return browserLocator{}, errors.New("browser configuration locator is invalid")
+	}
+	return binding, nil
 }
 
 const defaultExtensionID = "pgbpmecaapiknpejgdkpaifpjcnckcnk"
@@ -1767,8 +2018,9 @@ func browserInstall(args []string) error {
 	}
 	fs := flag.NewFlagSet("browser-install", flag.ContinueOnError)
 	configPath := fs.String("config", defaultConfigPath(), "encrypted device config")
-	browser := fs.String("browser", "google-chrome", "browser target: google-chrome, chrome-for-testing, or chromium")
+	browser := fs.String("browser", "brave", "browser target: brave, google-chrome, chrome-for-testing, or chromium")
 	profileDir := fs.String("profile-dir", "", "isolated browser user-data directory for the native-host manifest")
+	humanFill := fs.Bool("human-fill", false, "explicitly install ordinary human filling (not safe for computer use)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1787,9 +2039,9 @@ func browserInstall(args []string) error {
 		return err
 	}
 	if _, err := os.Lstat(installation.manifest); err == nil {
-		return fmt.Errorf("refusing to overwrite existing Chrome native-host manifest: %s", installation.manifest)
+		return fmt.Errorf("refusing to overwrite existing browser native-host manifest: %s", installation.manifest)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect Chrome native-host manifest: %w", err)
+		return fmt.Errorf("inspect browser native-host manifest: %w", err)
 	}
 	for _, path := range []string{installation.binary, installation.locator} {
 		if _, err := os.Lstat(path); err == nil {
@@ -1813,7 +2065,15 @@ func browserInstall(args []string) error {
 	if err := copyExecutable(executable, installation.binary); err != nil {
 		return err
 	}
-	if err := writePrivateFile(installation.locator, []byte(absConfig+"\n")); err != nil {
+	mode := "computer-use"
+	if *humanFill {
+		mode = "human"
+	}
+	locator, err := json.Marshal(browserLocator{Config: absConfig, Mode: mode})
+	if err != nil {
+		return err
+	}
+	if err := writePrivateFile(installation.locator, append(locator, '\n')); err != nil {
 		return err
 	}
 	manifest := struct {
@@ -1832,6 +2092,11 @@ func browserInstall(args []string) error {
 	}
 	complete = true
 	fmt.Printf("installed native host for extension %s\n", defaultExtensionID)
+	if *humanFill {
+		fmt.Println("ordinary human filling enabled; this installation is not safe for computer use")
+	} else {
+		fmt.Println("computer-use mode: secret release is disabled until a qualified controller is connected")
+	}
 	fmt.Printf("load the unpacked extension from %s\n", extensionSourcePath(executable))
 	return nil
 }
@@ -1842,7 +2107,7 @@ func browserUninstall(args []string) error {
 	}
 	fs := flag.NewFlagSet("browser-uninstall", flag.ContinueOnError)
 	deleteKeychain := fs.Bool("delete-keychain", false, "also delete this device's Keychain passphrase")
-	browser := fs.String("browser", "google-chrome", "browser target: google-chrome, chrome-for-testing, or chromium")
+	browser := fs.String("browser", "brave", "browser target: brave, google-chrome, chrome-for-testing, or chromium")
 	profileDir := fs.String("profile-dir", "", "isolated browser user-data directory containing the native-host manifest")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -1859,7 +2124,11 @@ func browserUninstall(args []string) error {
 		if err != nil {
 			return errors.New("cannot identify the Keychain item because the browser locator is unavailable")
 		}
-		cfg, err := client.LoadConfig(strings.TrimSpace(string(raw)))
+		binding, err := parseBrowserLocator(raw)
+		if err != nil {
+			return err
+		}
+		cfg, err := client.LoadConfig(binding.Config)
 		if err != nil {
 			return err
 		}
@@ -1920,6 +2189,8 @@ func browserManifestPath(browser string) (string, error) {
 	}
 	var supportDir string
 	switch browser {
+	case "brave":
+		supportDir = filepath.Join("BraveSoftware", "Brave-Browser")
 	case "google-chrome":
 		supportDir = filepath.Join("Google", "Chrome")
 	case "chrome-for-testing":

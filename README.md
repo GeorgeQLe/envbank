@@ -44,10 +44,10 @@ Operators should also read the
 disposable recovery drill, and maintain a separate
 [encrypted recovery artifact](docs/recovery.md).
 
-The released bundle and Railway workflow is documented in
-[bundle preparation and Railway rollout](docs/bundles.md). Bundle preparation
-is local-only. Railway writes require a separate interactive confirmation, use
-`skipDeploys: true`, and never deploy a service.
+The Cloudflare-first migration and rollout workflow is documented in the
+[Cloudflare migration runbook](docs/cloudflare-migration.md). Bundle preparation
+is local-only. Cloudflare version staging and promotion require separate
+interactive confirmations; staging uploads an undeployed version.
 
 Trusted password-manager and provider programs can feed missing imports over
 an EnvBank-owned private pipe without rendering values to an operator or UI
@@ -77,9 +77,17 @@ automation layer. See [private provider intake](docs/provider-intake.md).
   separately confirmed variable upserts, durable resume, and limited
   verification without provider value reads or deployment mutations
 - Direct child-process environment injection without writing a `.env` file
+- An owner-held [agent broker](docs/agent-broker.md) that lets coding agents
+  request secrets (the owner types them) and run owner-approved commands with
+  named secrets injected and output redacted, without ever receiving a value
 - Exact-origin browser authorization stored inside each encrypted record
-- A macOS Keychain-gated Chrome native host and dependency-free MV3 extension
+- A macOS Keychain-gated native host (Brave by default) and dependency-free MV3 extension
+- A fail-closed protected-fill SDK and computer-use selection UI; real controller
+  integration remains required before protected operation is available
 - A transactional SQLite sync service that supports multiple service processes
+
+Protected computer-use implementation and remaining host-integration gates are
+documented in [the protected-fill handoff](docs/protected-computer-use.md).
 
 ## Install v0.2.0
 
@@ -153,7 +161,7 @@ The image is shell-free, runs as UID/GID `65532`, and exposes `/healthz`.
 
 ## Build and test
 
-Go 1.25.13 or later is required. Install `govulncheck` separately with
+Go 1.27.5 or later is required. Install `govulncheck` separately with
 `go install golang.org/x/vuln/cmd/govulncheck@v1.6.0`; it is a review tool, not
 an application dependency.
 
@@ -374,7 +382,8 @@ prompts, screenshots, logs, shell arguments, or clipboard history.
 The lifecycle foundation supports version-2 manifests, signed and expiring
 automation policies, optimistic per-bundle leases, secret-free evidence,
 ordered deployment with reverse rollback, and direct Stripe webhook-secret
-capture through an encrypted sink. Start the local workflow-only MCP server
+and [Neon role-password/API-key](docs/neon.md) capture through an encrypted
+sink. Start the local workflow-only MCP server
 with `./envbank mcp serve`; it intentionally exposes no raw secret operations
 and no network listener. Provider capabilities remain honest: unsupported
 unattended creation is reported as interactive instead of being simulated.
@@ -436,16 +445,18 @@ Prepare the native host after building the binary:
   --config .envbank/laptop.json \
   --passphrase-file /secure/path/envbank-passphrase
 
-./envbank browser-install --config .envbank/laptop.json
+./envbank browser-install --human-fill --config .envbank/laptop.json
 ```
 
-Google Chrome is the default target. For Chrome for Testing 146 or newer, use
-`--browser chrome-for-testing`; Chromium uses `--browser chromium`. Pass the
-same browser target and any `--profile-dir` to `browser-uninstall` during
+Brave is the default target. The example explicitly opts into human filling,
+which is not safe for an observing agent. Without `--human-fill`, new installs
+refuse legacy filling and report protected operation unavailable until a
+qualified controller is connected. Pass the same browser target and any
+`--profile-dir` to `browser-uninstall` during
 cleanup. Each browser/profile manifest receives an isolated native-host binary
 and configuration locator.
 
-Then open `chrome://extensions`, enable developer mode, choose **Load
+Then open `brave://extensions`, enable developer mode, choose **Load
 unpacked**, and select the repository's `extension` directory. The checked-in
 development public key fixes the extension ID to
 `pgbpmecaapiknpejgdkpaifpjcnckcnk`, matching the installed native manifest.
@@ -462,12 +473,12 @@ credential should also be removed.
 
 ## Production deployment
 
-The supported baseline is one hardened non-root container, one local Docker
-volume, a loopback-only published port, and a TLS reverse proxy reachable only
-through an authenticated private network. Follow the copy-ready
-[production deployment runbook](docs/production-deployment.md) for preflight,
-container limits, proxy policy, backup/recovery, upgrades, monitoring, incident
-isolation, and the readiness checklist.
+Cloudflare Workers with one SQLite-backed Durable Object per vault is the
+production target. The former hardened non-root container and local Docker
+volume baseline remains available only during the migration rollback window.
+Follow the [Cloudflare migration runbook](docs/cloudflare-migration.md) for the
+new deployment. The [legacy production runbook](docs/production-deployment.md)
+remains applicable only to the frozen rollback service until retirement.
 
 Deployment guidance is prepared, and the independent cryptographic review and
 clean-clone remediation re-review are complete. Read the
@@ -483,3 +494,8 @@ expectations. Report vulnerabilities only through the private process in
 
 EnvBank is licensed under the [Apache License 2.0](LICENSE). Changes are listed
 in [CHANGELOG.md](CHANGELOG.md).
+
+The [Vercel operator guide](docs/vercel.md) describes the configured vault-to-Secret
+API workflow, deployment health gates and rollback limits.
+[Remaining qualification gaps](docs/vercel-integration-gaps.md) distinguish
+synthetic tests from real-account acceptance and browser-controller support.
