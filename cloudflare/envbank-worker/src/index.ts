@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { encodeBase64url, signatureMessage } from "./protocol";
+import { encodeBase64url, signatureMessage } from "./protocol.ts";
 
 export interface Env {
   VAULTS: DurableObjectNamespace<VaultDurableObject>;
@@ -141,7 +141,20 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-type Auth = { identityID: string; timestamp: string; nonce: string };
+async function validSignature(publicKey: string, signature: string, message: Uint8Array): Promise<boolean> {
+  const publicBytes = decodeBase64url(publicKey);
+  const signatureBytes = decodeBase64url(signature);
+  if (!publicBytes || !signatureBytes) return false;
+  try {
+    const key = await crypto.subtle.importKey("raw", bytesBuffer(publicBytes), { name: "Ed25519" }, false, ["verify"]);
+    return await crypto.subtle.verify("Ed25519", key, bytesBuffer(signatureBytes), bytesBuffer(message));
+  } catch {
+    return false;
+  }
+}
+
+type Identity = { identityID: string; verified: boolean };
+type Auth = Identity & { timestamp: string; nonce: string };
 type DeviceRow = PublicDevice & { revoked_at: string | null };
 class ReplayError extends Error {}
 class IdentityChangedError extends Error {}
@@ -193,9 +206,10 @@ CREATE TABLE IF NOT EXISTS invitations (
 
   async fetch(request: Request): Promise<Response> {
     try {
+      // Await each handler, or its errors would skip the catch below.
       const url = new URL(request.url);
       const vaultID = request.headers.get("X-EnvBank-Vault") ?? "";
-      if (url.pathname === "/_initialize" && request.method === "POST") return this.initialize(request, vaultID);
+      if (url.pathname === "/_initialize" && request.method === "POST") return await this.initialize(request, vaultID);
       if (!this.exists()) return failure(404, "vault not found");
       const parts = url.pathname.split("/").filter(Boolean);
       const resource = parts[3] ?? "";
@@ -204,20 +218,20 @@ CREATE TABLE IF NOT EXISTS invitations (
       const exactInvitation = parts.length === 4 && (request.method === "GET" || request.method === "POST") ||
         parts.length === 5 && request.method === "GET" ||
         parts.length === 6 && request.method === "POST" && ["approve", "reject", "cancel"].includes(action);
-      if (resource === "invitations" && exactInvitation) return this.invitations(request, vaultID, itemID, action);
+      if (resource === "invitations" && exactInvitation) return await this.invitations(request, vaultID, itemID, action);
       const exactEnrollment = parts.length === 4 && (request.method === "GET" || request.method === "POST") ||
         parts.length === 5 && (request.method === "GET" || request.method === "POST");
-      if (resource === "enrollments" && exactEnrollment) return this.enrollments(request, vaultID, itemID);
+      if (resource === "enrollments" && exactEnrollment) return await this.enrollments(request, vaultID, itemID);
       if (resource === "devices" && (parts.length === 4 && request.method === "GET" ||
-          parts.length === 5 && request.method === "DELETE")) return this.devices(request, vaultID, itemID);
+          parts.length === 5 && request.method === "DELETE")) return await this.devices(request, vaultID, itemID);
       if (resource === "records" && (parts.length === 4 && request.method === "GET" ||
-          parts.length === 5 && request.method === "PUT")) return this.records(request, vaultID, itemID);
+          parts.length === 5 && request.method === "PUT")) return await this.records(request, vaultID, itemID);
       if (resource === "objects" && (parts.length === 4 && request.method === "GET" ||
           parts.length === 5 && ["GET", "PUT", "DELETE"].includes(request.method))) {
-        return this.objects(request, vaultID, itemID);
+        return await this.objects(request, vaultID, itemID);
       }
       if (resource === "access-events" && parts.length === 4 && request.method === "GET") {
-        return this.events(request, vaultID);
+        return await this.events(request, vaultID);
       }
       return failure(404, "not found");
     } catch (error) {
@@ -266,51 +280,79 @@ CREATE TABLE IF NOT EXISTS invitations (
       fingerprint,created_at,revoked_at FROM enrollments WHERE device_id = ?`, id)) ?? null;
   }
 
-  private async authenticate(request: Request, body: Uint8Array, allowPending = false): Promise<Auth | Response> {
+  // authenticate verifies the signature before it applies any other rule, like
+  // the Go service, so a denied request is attributed only to a proven device.
+  private async authenticate(request: Request, body: Uint8Array, operation: string,
+      allowPending = false): Promise<Auth | Response> {
     const identityID = request.headers.get(AUTH_HEADERS.device) ?? "";
     const timestamp = request.headers.get(AUTH_HEADERS.timestamp) ?? "";
     const nonce = request.headers.get(AUTH_HEADERS.nonce) ?? "";
     const signature = request.headers.get(AUTH_HEADERS.signature) ?? "";
-    const device = this.device(identityID) ?? (allowPending ? this.pendingDevice(identityID) : null);
-    if (!device) return failure(401, "unknown device");
-    if (device.revoked_at) return failure(401, "device revoked");
-    const nonceBytes = decodeBase64url(nonce);
-    const parsedTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(timestamp) ? Date.parse(timestamp) : NaN;
-    if (!nonceBytes || nonceBytes.length !== 18) return failure(401, "invalid request nonce");
-    if (!Number.isFinite(parsedTime) || Math.abs(Date.now() - parsedTime) > 5 * 60_000) {
-      return failure(401, "invalid request timestamp");
-    }
+    const enrolled = this.device(identityID);
+    const device = enrolled ?? this.pendingDevice(identityID);
+    if (!device) return this.deny(null, operation, "unknown_device", "unknown device");
     const requestURL = new URL(request.url);
     const message = await signatureMessage(request.method, requestURL.pathname + requestURL.search,
       timestamp, nonce, body);
-    const publicBytes = decodeBase64url(device.signing_public);
-    const signatureBytes = decodeBase64url(signature);
-    if (!publicBytes || !signatureBytes) return failure(401, "invalid request signature");
-    try {
-      const key = await crypto.subtle.importKey("raw", bytesBuffer(publicBytes), { name: "Ed25519" }, false, ["verify"]);
-      if (!await crypto.subtle.verify("Ed25519", key, bytesBuffer(signatureBytes), bytesBuffer(message))) {
-        return failure(401, "invalid request signature");
-      }
-    } catch {
-      return failure(401, "invalid request signature");
+    if (!await validSignature(device.signing_public, signature, message)) {
+      return this.deny({ identityID, verified: false }, operation, "invalid_signature", "invalid request signature");
     }
-    return { identityID, timestamp, nonce };
+    const identity = { identityID, verified: true };
+    if (decodeBase64url(nonce)?.length !== 18) {
+      return this.deny(identity, operation, "stale_timestamp", "invalid request nonce");
+    }
+    const parsedTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(timestamp) ? Date.parse(timestamp) : NaN;
+    if (!Number.isFinite(parsedTime) || Math.abs(Date.now() - parsedTime) > 5 * 60_000) {
+      return this.deny(identity, operation, "stale_timestamp", "invalid request timestamp");
+    }
+    const auth = { ...identity, timestamp, nonce };
+    if (this.nonceUsed(auth)) return this.deny(identity, operation, "replay", "request nonce already used");
+    // Read the state again: it can change while the signature is checked.
+    if ((this.device(identityID) ?? device).revoked_at) {
+      return this.deny(identity, operation, "revoked_device", "device revoked", auth);
+    }
+    if (!enrolled && !allowPending) {
+      return this.deny(identity, operation, "pending_device", "unknown device", auth);
+    }
+    return auth;
+  }
+
+  // deny records a refused request. Without a proven identity the event is best
+  // effort; otherwise a storage error is reported instead of being hidden.
+  private deny(identity: Identity | null, operation: string, reason: string, message: string, reserve?: Auth): Response {
+    try {
+      this.ctx.storage.transactionSync(() => {
+        if (reserve) this.storeNonce(reserve);
+        this.audit(identity, operation, "denied", "", reason);
+      });
+    } catch (error) {
+      if (identity?.verified) throw error;
+    }
+    return failure(401, message);
+  }
+
+  private nonceUsed(auth: Auth): boolean {
+    return first(this.sql.exec<{ found: number }>("SELECT 1 AS found FROM nonces WHERE device_id=? AND nonce=?",
+      auth.identityID, auth.nonce))?.found === 1;
+  }
+
+  private storeNonce(auth: Auth): void {
+    this.sql.exec("DELETE FROM nonces WHERE created_at < ?", canonicalSecond(new Date(Date.now() - 10 * 60_000)));
+    this.sql.exec("INSERT INTO nonces(device_id,nonce,created_at) VALUES (?,?,?)",
+      auth.identityID, auth.nonce, canonicalSecond());
   }
 
   private reserve(auth: Auth): void {
     const current = this.device(auth.identityID) ?? this.pendingDevice(auth.identityID);
     if (!current || current.revoked_at) throw new IdentityChangedError();
-    this.sql.exec("DELETE FROM nonces WHERE created_at < ?", canonicalSecond(new Date(Date.now() - 10 * 60_000)));
-    if (first(this.sql.exec<{ found: number }>("SELECT 1 AS found FROM nonces WHERE device_id=? AND nonce=?",
-        auth.identityID, auth.nonce))?.found === 1) throw new ReplayError();
-    this.sql.exec("INSERT INTO nonces(device_id,nonce,created_at) VALUES (?,?,?)",
-      auth.identityID, auth.nonce, canonicalSecond());
+    if (this.nonceUsed(auth)) throw new ReplayError();
+    this.storeNonce(auth);
   }
 
-  private audit(auth: Auth | null, operation: string, outcome = "succeeded", target = "", reason = ""): void {
+  private audit(identity: Identity | null, operation: string, outcome = "succeeded", target = "", reason = ""): void {
     this.sql.exec(`INSERT INTO access_events(id,timestamp,identity_id,identity_verified,target_identity_id,
       operation,outcome,reason) VALUES (?,?,?,?,?,?,?,?)`, randomID(), new Date().toISOString(),
-      auth?.identityID ?? null, auth ? 1 : 0, target || null, operation, outcome, reason || null);
+      identity?.identityID ?? null, identity?.verified ? 1 : 0, target || null, operation, outcome, reason || null);
     this.sql.exec("DELETE FROM access_events WHERE timestamp < ?",
       new Date(Date.now() - EVENT_MAX_AGE_MS).toISOString());
     for (const [verified, limit] of [[1, MAX_VERIFIED_EVENTS], [0, MAX_UNVERIFIED_EVENTS]] as const) {
@@ -344,7 +386,8 @@ CREATE TABLE IF NOT EXISTS invitations (
     const read = request.method === "GET" ? new Uint8Array() : await readBody(request);
     if (read instanceof Response) return read;
     const body = read;
-    const auth = await this.authenticate(request, body, request.method === "GET" && !!deviceID);
+    const auth = await this.authenticate(request, body, request.method === "POST" ? "enrollment_approval" :
+      deviceID ? "enrollment_status" : "enrollment_list", request.method === "GET" && !!deviceID);
     if (auth instanceof Response) return auth;
     if (request.method === "GET" && !deviceID) {
       const rows = [...this.sql.exec<Json>(`SELECT device_id AS id,name,signing_public,wrapping_public,fingerprint,
@@ -442,7 +485,8 @@ CREATE TABLE IF NOT EXISTS invitations (
     const read = request.method === "GET" ? new Uint8Array() : await readBody(request);
     if (read instanceof Response) return read;
     const body = read;
-    const auth = await this.authenticate(request, body, !!deviceID);
+    const auth = await this.authenticate(request, body, request.method === "POST" ? invitationOperation(action) :
+      deviceID ? "invitation_status" : "invitation_list", !!deviceID);
     if (auth instanceof Response) return auth;
     if (request.method === "GET" && !deviceID) {
       let rows: Json[] = [];
@@ -524,7 +568,7 @@ CREATE TABLE IF NOT EXISTS invitations (
     const read = await readBody(request);
     if (read instanceof Response) return read;
     const body = read;
-    const auth = await this.authenticate(request, body);
+    const auth = await this.authenticate(request, body, request.method === "GET" ? "device_list" : "device_revocation");
     if (auth instanceof Response) return auth;
     if (request.method === "GET" && !deviceID) {
       const devices = [...this.sql.exec<DeviceRow>(`SELECT id,name,signing_public,wrapping_public,fingerprint,
@@ -553,7 +597,7 @@ CREATE TABLE IF NOT EXISTS invitations (
     const read = await readBody(request);
     if (read instanceof Response) return read;
     const body = read;
-    const auth = await this.authenticate(request, body);
+    const auth = await this.authenticate(request, body, request.method === "GET" ? "record_list" : "record_update");
     if (auth instanceof Response) return auth;
     if (request.method === "GET" && !recordID) {
       const records = [...this.sql.exec<Json>("SELECT id,revision,blob,modified_at FROM records ORDER BY id")]
@@ -587,7 +631,8 @@ CREATE TABLE IF NOT EXISTS invitations (
     const read = await readBody(request);
     if (read instanceof Response) return read;
     const body = read;
-    const auth = await this.authenticate(request, body);
+    const auth = await this.authenticate(request, body, request.method === "PUT" ? "object_update" :
+      request.method === "DELETE" ? "object_delete" : objectID ? "object_read" : "object_list");
     if (auth instanceof Response) return auth;
     if (request.method === "GET") {
       const rows = objectID
@@ -628,7 +673,7 @@ CREATE TABLE IF NOT EXISTS invitations (
 
   private async events(request: Request, vaultID: string): Promise<Response> {
     if (request.method !== "GET") return failure(404, "not found");
-    const auth = await this.authenticate(request, new Uint8Array());
+    const auth = await this.authenticate(request, new Uint8Array(), "event_list");
     if (auth instanceof Response) return auth;
     const url = new URL(request.url);
     const limitText = url.searchParams.get("limit");

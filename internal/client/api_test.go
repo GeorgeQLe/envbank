@@ -2,10 +2,12 @@ package client
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/GeorgeQLe/envbank/internal/protocol"
@@ -55,6 +57,60 @@ func TestAuthenticatedRedirectIsRefusedWithoutForwardingHeaders(t *testing.T) {
 	if requests != 1 {
 		t.Fatalf("authenticated redirect performed %d requests", requests)
 	}
+}
+
+func TestListRecordsReadsVaultsLargerThanTwoMiB(t *testing.T) {
+	body, err := json.Marshal([]protocol.Record{{ID: strings.Repeat("a", 3<<20), Revision: 7}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := testAPIWithBody(t, bytes.NewReader(body)).ListRecords()
+	if err != nil {
+		t.Fatalf("list of %d response bytes: %v", len(body), err)
+	}
+	if len(records) != 1 || records[0].Revision != 7 || len(records[0].ID) != 3<<20 {
+		t.Fatalf("list returned %d records", len(records))
+	}
+}
+
+func TestOversizedResponseIsRefusedWithAClearError(t *testing.T) {
+	body := &countingReader{remaining: maxResponseBytes + 1<<20}
+	if _, err := testAPIWithBody(t, body).ListRecords(); !errors.Is(err, errResponseTooLarge) {
+		t.Fatalf("oversized response error = %v", err)
+	}
+	if body.read > maxResponseBytes+1 {
+		t.Fatalf("client read %d bytes, limit is %d", body.read, maxResponseBytes)
+	}
+}
+
+func testAPIWithBody(t *testing.T, body io.Reader) *API {
+	t.Helper()
+	keys, err := secure.NewDeviceKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := NewAPI("https://example.invalid")
+	api.Config = &Config{VaultID: "vault", DeviceID: "device"}
+	api.Secrets = keys.Secrets
+	api.HTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body), Header: make(http.Header)}, nil
+	})}
+	return api
+}
+
+type countingReader struct{ remaining, read int }
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	n := min(len(p), r.remaining)
+	if n == 0 {
+		return 0, io.EOF
+	}
+	for i := range p[:n] {
+		p[i] = ' '
+	}
+	r.remaining -= n
+	r.read += n
+	return n, nil
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
