@@ -17,6 +17,11 @@ const (
 	HeaderSignature = "X-EnvBank-Signature"
 )
 
+// MaxRequestBytes is the largest request body the sync service accepts. Clients
+// check it before sending. Encryption, base64 and JSON framing make a stored
+// value at least a third larger than its plaintext.
+const MaxRequestBytes = 1 << 20
+
 type PublicDevice struct {
 	ID             string `json:"id"`
 	Name           string `json:"name"`

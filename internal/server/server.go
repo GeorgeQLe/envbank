@@ -108,7 +108,7 @@ func openDatabase(dsn string) (*Server, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Server{db: db, now: time.Now, maxBytes: 1 << 20}, nil
+	return &Server{db: db, now: time.Now, maxBytes: protocol.MaxRequestBytes}, nil
 }
 
 func (s *Server) Close() error {

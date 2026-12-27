@@ -177,7 +177,7 @@ signed message =
 
 `recovery` KDF/cipher names are exactly `pbkdf2-hmac-sha256` and
 `aes-256-gcm`. Recovery reads are capped at 256 MiB and server request bodies at
-1 MiB. HTTP request headers are capped at 16 KiB in the server configuration.
+1 MiB, which the client also checks before sending. HTTP request headers are capped at 16 KiB in the server configuration.
 Authenticated timestamps must be canonical UTC-second RFC3339 values and allow
 an absolute five-minute skew. Request nonces must be canonical unpadded
 base64url encodings of exactly 18 bytes. A nonce is unique per vault/device in
