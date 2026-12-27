@@ -215,6 +215,15 @@ printf '%s' "$VALUE_FROM_A_TRUSTED_SOURCE" |
     API_TOKEN
 ```
 
+Use the variables without creating a plaintext file:
+
+```sh
+./envbank run \
+  --config .envbank/laptop.json \
+  --passphrase-file /secure/path/envbank-passphrase \
+  -- your-development-command
+```
+
 Delete a value that you no longer need. `list` shows the current revision, and
 the command refuses any other one:
 
@@ -227,15 +236,6 @@ the command refuses any other one:
 
 Deletion does not reach database backups or recovery artifacts, and it does not
 revoke the credential at its provider.
-
-Use the variables without creating a plaintext file:
-
-```sh
-./envbank run \
-  --config .envbank/laptop.json \
-  --passphrase-file /secure/path/envbank-passphrase \
-  -- your-development-command
-```
 
 The child process and its descendants can read the injected values. On some
 operating systems, privileged local users may also inspect process
