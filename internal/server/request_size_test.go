@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -51,16 +52,23 @@ func TestClientAndServerAgreeOnRecordSize(t *testing.T) {
 		return err
 	}
 
-	if err := put("LARGE", 750_000); err != nil {
+	if err := put("V0750000", 750_000); err != nil {
 		t.Fatalf("documented value size was refused: %v", err)
 	}
 	// Find the largest accepted value; every size below 1 MiB must either be
 	// stored by the server or refused by the client.
 	low, high := 750_000, 1<<20
+	// Keep name length fixed so only value size moves the boundary.
+	before := requests
+	err = put(fmt.Sprintf("V%07d", high), high)
+	var refused client.RequestTooLargeError
+	if !errors.As(err, &refused) || requests != before {
+		t.Fatalf("expected client to reject upper bound before sending, got %v", err)
+	}
 	for low+1 < high {
 		middle := (low + high) / 2
 		before := requests
-		err := put("SIZE_"+strings.Repeat("A", high-low), middle)
+		err := put(fmt.Sprintf("V%07d", middle), middle)
 		var tooLarge client.RequestTooLargeError
 		switch {
 		case err == nil:
