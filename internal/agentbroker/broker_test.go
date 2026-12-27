@@ -163,6 +163,40 @@ func TestRedactorCoversEncodingsAndCutPrefixes(t *testing.T) {
 	}
 }
 
+func TestRedactorCoversBase64OfTextContainingAValue(t *testing.T) {
+	encodings := map[string]*base64.Encoding{
+		"std": base64.StdEncoding, "raw-std": base64.RawStdEncoding,
+		"url": base64.URLEncoding, "raw-url": base64.RawURLEncoding,
+	}
+	// Lengths cover every remainder modulo 3; the 0xff bytes make the standard
+	// and URL-safe alphabets differ.
+	for _, v := range []string{"12345678", "synthetic", "synthetic-value-\xff\xfe\xff\xfb", randomValue(t)} {
+		r := NewRedactor(map[string]string{"TOKEN": v})
+		for _, prefix := range []string{"", "u", "u:", "ab:", "user:", "user-name:"} {
+			for _, suffix := range []string{"", "\n", ":x", "end"} {
+				for name, encoding := range encodings {
+					encoded := encoding.EncodeToString([]byte(prefix + v + suffix))
+					out, n := r.Redact([]byte("Authorization: Basic "+encoded), false)
+					if n != 1 {
+						t.Fatalf("%s prefix %q suffix %q: %d redactions", name, prefix, suffix, n)
+					}
+					// What is left may only encode bytes outside the value.
+					head, tail, _ := strings.Cut(strings.TrimPrefix(string(out), "Authorization: Basic "), "[REDACTED:TOKEN]")
+					if len(head) > len(prefix)*8/6 || len(strings.TrimRight(tail, "=")) > (len(suffix)*8+5)/6 {
+						t.Fatalf("%s prefix %q suffix %q left characters of the value: %q", name, prefix, suffix, out)
+					}
+				}
+			}
+		}
+		// The capture limit can split the encoded value too.
+		encoded := base64.StdEncoding.EncodeToString([]byte("user:" + v))
+		out, _ := r.Redact([]byte(encoded[:len(encoded)/2+3]), true)
+		if head, _, found := strings.Cut(string(out), "[REDACTED:TOKEN]"); !found || len(head) > len("user:")*8/6 {
+			t.Fatalf("cut base64 fragment left: %q", out)
+		}
+	}
+}
+
 func TestResolveCommandRefusesArbitraryCodeAndEnvDumpers(t *testing.T) {
 	dir, tool := script(t, "exit 0\n")
 	path := "/usr/bin:/bin"

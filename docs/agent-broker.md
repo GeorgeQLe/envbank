@@ -106,7 +106,9 @@ There is no get, set, export or raw tool.
     `ENVBANK_*` variables are never passed.
 - **Redaction.** Before output is returned, every injected value is replaced
   with `[REDACTED:NAME]`, along with:
-  - its standard and URL-safe base64 (padded and unpadded);
+  - its standard and URL-safe base64 (padded and unpadded), also when it is
+    part of a longer encoded text such as `user:value` in an HTTP Basic
+    `Authorization` header;
   - lower and upper hex;
   - query and path escaping, and JSON escaping;
   - all of the above for the trimmed value;
@@ -125,7 +127,8 @@ There is no get, set, export or raw tool.
 - **An approved command receives the values.** If it runs code an agent can
   edit (`npm run`, `make`, repository scripts, `python script.py`), that code
   can exfiltrate them over the network, to a file, or encoded in a way
-  redaction misses (reversed, encrypted, hashed, Unicode-renormalized). The
+  redaction misses (reversed, encrypted, hashed, Unicode-renormalized, base64
+  wrapped over several lines). The
   edit-after-approval check narrows but does not eliminate this: an agent can
   edit files the approved program reads that are not arguments (imports,
   configs), and a small race remains between the final check and exec. The

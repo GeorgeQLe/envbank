@@ -23,6 +23,9 @@ type Redactor struct {
 type needle struct {
 	text  []byte
 	label string
+	// lead and trail count the neighbouring characters that also carry bits of
+	// the value (see embeddedBase64); they are removed with every match.
+	lead, trail int
 }
 
 // minNeedle avoids replacing short fragments that collide with ordinary output.
@@ -38,12 +41,22 @@ func NewRedactor(values map[string]string) *Redactor {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		for _, variant := range variants(values[name]) {
-			if len(variant) < minNeedle || seen[variant] {
-				continue
+		label := "[REDACTED:" + name + "]"
+		add := func(n needle) {
+			if len(n.text) < minNeedle || seen[string(n.text)] {
+				return
 			}
-			seen[variant] = true
-			r.needles = append(r.needles, needle{text: []byte(variant), label: "[REDACTED:" + name + "]"})
+			seen[string(n.text)] = true
+			n.label = label
+			r.needles = append(r.needles, n)
+		}
+		for _, form := range forms(values[name]) {
+			for _, encoded := range encodings(form) {
+				add(needle{text: []byte(encoded)})
+			}
+			for _, n := range embeddedBase64(form) {
+				add(n)
+			}
 		}
 	}
 	sort.SliceStable(r.needles, func(i, j int) bool { return len(r.needles[i].text) > len(r.needles[j].text) })
@@ -67,7 +80,37 @@ func encodings(value string) []string {
 	}
 }
 
-func variants(value string) []string {
+// embeddedBase64 returns what base64 of a longer text contains when value is
+// part of that text, as in "user:value" for HTTP Basic authentication. Three
+// bytes become four characters, so the characters depend on the value's offset
+// modulo 3. A needle holds only the characters fixed by the value itself; the
+// ones shared with a neighbouring byte are counted in lead and trail.
+func embeddedBase64(value string) []needle {
+	var out []needle
+	for offset := 0; offset < 3; offset++ {
+		padded := append(make([]byte, offset), value...)
+		start := (offset*8 + 5) / 6 // first character without bits of the prefix
+		end := len(padded) * 8 / 6  // end of the characters without bits of a suffix
+		if start >= end {
+			continue
+		}
+		n := needle{}
+		if offset != 0 {
+			n.lead = 1
+		}
+		if len(padded)%3 != 0 {
+			n.trail = 1
+		}
+		for _, encoding := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+			n.text = []byte(encoding.EncodeToString(padded)[start:end])
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// forms returns the value and the plain-text shapes it is commonly printed in.
+func forms(value string) []string {
 	forms := []string{value}
 	if trimmed := strings.TrimSpace(value); trimmed != value {
 		forms = append(forms, trimmed)
@@ -81,11 +124,7 @@ func variants(value string) []string {
 			forms = append(forms, strings.TrimRight(line, "\r"), strings.TrimSpace(line))
 		}
 	}
-	var out []string
-	for _, f := range forms {
-		out = append(out, encodings(f)...)
-	}
-	return out
+	return forms
 }
 
 // Redact returns the redacted output and the number of replaced spans. When
@@ -103,7 +142,8 @@ func (r *Redactor) Redact(out []byte, cut bool) ([]byte, int) {
 			if i < 0 {
 				break
 			}
-			spans = append(spans, span{from + i, from + i + len(n.text), n.label})
+			start := from + i
+			spans = append(spans, span{max(0, start-n.lead), min(len(out), start+len(n.text)+n.trail), n.label})
 			from += i + 1 // overlapping occurrences too
 		}
 	}
@@ -111,7 +151,7 @@ func (r *Redactor) Redact(out []byte, cut bool) ([]byte, int) {
 		for _, n := range r.needles {
 			for k := min(len(n.text)-1, len(out)); k >= 1; k-- {
 				if bytes.Equal(out[len(out)-k:], n.text[:k]) {
-					spans = append(spans, span{len(out) - k, len(out), n.label})
+					spans = append(spans, span{max(0, len(out)-k-n.lead), len(out), n.label})
 					break
 				}
 			}
