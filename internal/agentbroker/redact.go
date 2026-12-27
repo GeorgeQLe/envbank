@@ -33,7 +33,7 @@ const minNeedle = 8
 
 // NewRedactor builds needles for each named value.
 func NewRedactor(values map[string]string) *Redactor {
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	r := &Redactor{}
 	names := make([]string, 0, len(values))
 	for name := range values {
@@ -43,10 +43,18 @@ func NewRedactor(values map[string]string) *Redactor {
 	for _, name := range names {
 		label := "[REDACTED:" + name + "]"
 		add := func(n needle) {
-			if len(n.text) < minNeedle || seen[string(n.text)] {
+			if len(n.text) < minNeedle {
 				return
 			}
-			seen[string(n.text)] = true
+			// Different alignments can share the same fixed text.
+			// Preserve the widest coverage on each side and the first label.
+			if i, ok := seen[string(n.text)]; ok {
+				prev := &r.needles[i]
+				prev.lead = max(prev.lead, n.lead)
+				prev.trail = max(prev.trail, n.trail)
+				return
+			}
+			seen[string(n.text)] = len(r.needles)
 			n.label = label
 			r.needles = append(r.needles, n)
 		}

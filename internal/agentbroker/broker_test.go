@@ -562,3 +562,15 @@ func (p *cancellingPrompter) ReadSecret(context.Context, Ingest) ([]byte, bool, 
 	p.cancel() // the agent hangs up while the owner is typing
 	return append([]byte(nil), p.value...), true, nil
 }
+
+func TestRepeatedEncodedBoundaries(t *testing.T) {
+	// All three alignments have the same fixed text. With two prefix
+	// bytes the redactor must cover both neighbouring characters.
+	value := strings.Repeat("\x00", 11)
+	r := NewRedactor(map[string]string{"TEST": value})
+	encoded := base64.RawStdEncoding.EncodeToString([]byte("xx" + value + "xx"))
+	want := encoded[:2] + "[REDACTED:TEST]" + encoded[18:]
+	if got, count := r.Redact([]byte(encoded), false); string(got) != want || count != 1 {
+		t.Errorf("got %q (%d), want %q", got, count, want)
+	}
+}
