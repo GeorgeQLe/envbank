@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { encodeBase64url, signatureMessage } from "./protocol";
+import { encodeBase64url, signatureMessage } from "./protocol.ts";
 
 export interface Env {
   VAULTS: DurableObjectNamespace<VaultDurableObject>;
@@ -193,9 +193,10 @@ CREATE TABLE IF NOT EXISTS invitations (
 
   async fetch(request: Request): Promise<Response> {
     try {
+      // Await each handler, or its errors would skip the catch below.
       const url = new URL(request.url);
       const vaultID = request.headers.get("X-EnvBank-Vault") ?? "";
-      if (url.pathname === "/_initialize" && request.method === "POST") return this.initialize(request, vaultID);
+      if (url.pathname === "/_initialize" && request.method === "POST") return await this.initialize(request, vaultID);
       if (!this.exists()) return failure(404, "vault not found");
       const parts = url.pathname.split("/").filter(Boolean);
       const resource = parts[3] ?? "";
@@ -204,20 +205,20 @@ CREATE TABLE IF NOT EXISTS invitations (
       const exactInvitation = parts.length === 4 && (request.method === "GET" || request.method === "POST") ||
         parts.length === 5 && request.method === "GET" ||
         parts.length === 6 && request.method === "POST" && ["approve", "reject", "cancel"].includes(action);
-      if (resource === "invitations" && exactInvitation) return this.invitations(request, vaultID, itemID, action);
+      if (resource === "invitations" && exactInvitation) return await this.invitations(request, vaultID, itemID, action);
       const exactEnrollment = parts.length === 4 && (request.method === "GET" || request.method === "POST") ||
         parts.length === 5 && (request.method === "GET" || request.method === "POST");
-      if (resource === "enrollments" && exactEnrollment) return this.enrollments(request, vaultID, itemID);
+      if (resource === "enrollments" && exactEnrollment) return await this.enrollments(request, vaultID, itemID);
       if (resource === "devices" && (parts.length === 4 && request.method === "GET" ||
-          parts.length === 5 && request.method === "DELETE")) return this.devices(request, vaultID, itemID);
+          parts.length === 5 && request.method === "DELETE")) return await this.devices(request, vaultID, itemID);
       if (resource === "records" && (parts.length === 4 && request.method === "GET" ||
-          parts.length === 5 && request.method === "PUT")) return this.records(request, vaultID, itemID);
+          parts.length === 5 && request.method === "PUT")) return await this.records(request, vaultID, itemID);
       if (resource === "objects" && (parts.length === 4 && request.method === "GET" ||
           parts.length === 5 && ["GET", "PUT", "DELETE"].includes(request.method))) {
-        return this.objects(request, vaultID, itemID);
+        return await this.objects(request, vaultID, itemID);
       }
       if (resource === "access-events" && parts.length === 4 && request.method === "GET") {
-        return this.events(request, vaultID);
+        return await this.events(request, vaultID);
       }
       return failure(404, "not found");
     } catch (error) {
