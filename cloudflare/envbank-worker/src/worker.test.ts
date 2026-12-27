@@ -212,14 +212,17 @@ test("event pruning keeps 90 days, 10,000 verified and 2,000 unverified events",
   await check(() => owner.request("GET", "/records"), 200);
   await check(unsigned, 401);
   const transactionSync = storage.transactionSync;
-  storage.transactionSync = (callback) => transactionSync.call(storage, () => {
-    callback();
-    throw new Error("disk error");
-  }) as never;
-  assert.equal((await owner.request("GET", "/records")).status, 500);
-  assert.equal((await unsigned()).status, 401);
-  storage.transactionSync = transactionSync;
+  const failOnce = async (send: () => Promise<Response>, status: number) => {
+    storage.transactionSync = (callback) => transactionSync.call(storage, () => {
+      callback();
+      throw new Error("disk error");
+    }) as never;
+    assert.equal((await send()).status, status);
+    storage.transactionSync = transactionSync;
+  };
+  await failOnce(() => owner.request("GET", "/records"), 500);
   await check(() => owner.request("GET", "/records"), 200);
+  await failOnce(unsigned, 401);
   await check(unsigned, 401);
   assert.equal(rows().length, 12_000);
 });
