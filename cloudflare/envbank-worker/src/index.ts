@@ -16,7 +16,7 @@ type PublicDevice = {
   created_at: string;
 };
 
-const MAX_BODY = 1 << 20;
+const MAX_BODY = 1 << 20; // keep equal to protocol.MaxRequestBytes in the Go client
 const EVENT_MAX_AGE_MS = 90 * 24 * 60 * 60_000;
 const MAX_VERIFIED_EVENTS = 10_000;
 const MAX_UNVERIFIED_EVENTS = 2_000;

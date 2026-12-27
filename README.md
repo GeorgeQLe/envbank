@@ -215,6 +215,10 @@ printf '%s' "$VALUE_FROM_A_TRUSTED_SOURCE" |
     API_TOKEN
 ```
 
+The server accepts encrypted requests up to 1 MiB, so a value can hold about
+750 KB of ordinary text. Text that JSON must escape, such as control
+characters, takes more room. `set` refuses larger values before sending them.
+
 Use the variables without creating a plaintext file:
 
 ```sh

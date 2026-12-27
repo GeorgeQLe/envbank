@@ -1,6 +1,21 @@
 package client
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/GeorgeQLe/envbank/internal/protocol"
+)
+
+// RequestTooLargeError reports a request the sync service would refuse for its
+// size. Nothing was sent.
+type RequestTooLargeError struct {
+	Bytes int
+}
+
+func (err RequestTooLargeError) Error() string {
+	return fmt.Sprintf("encrypted request is %d bytes and the server accepts at most %d; "+
+		"secret values up to about 750 KB fit", err.Bytes, protocol.MaxRequestBytes)
+}
 
 // HTTPStatusError lets callers distinguish absence from a transport failure
 // without parsing error strings. Message retains the existing CLI diagnostic;

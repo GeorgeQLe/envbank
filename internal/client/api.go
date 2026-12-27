@@ -193,6 +193,9 @@ func (a *API) do(method, path string, request any, response any, authenticated b
 		if err != nil {
 			return err
 		}
+		if len(body) > protocol.MaxRequestBytes {
+			return RequestTooLargeError{Bytes: len(body)}
+		}
 	}
 	req, err := http.NewRequest(method, a.BaseURL+path, bytes.NewReader(body))
 	if err != nil {
