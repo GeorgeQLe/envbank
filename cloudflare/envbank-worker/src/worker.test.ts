@@ -161,3 +161,83 @@ test("a revoked device is reported only to a caller that can sign for it", async
     401, "invalid request signature");
   await expectError(await owner.request("GET", "/records"), 401, "device revoked");
 });
+
+type StoredEvent = { sequence: number; timestamp: string; identity_verified: number };
+
+test("event pruning keeps 90 days, 10,000 verified and 2,000 unverified events", async () => {
+  const { service, owner } = await vault();
+  const storage = service.storages.get(owner.vaultID)!;
+  const rows = () => storage.db.prepare(
+    "SELECT sequence,timestamp,identity_verified FROM access_events ORDER BY sequence").all() as StoredEvent[];
+  const insert = storage.db.prepare(`INSERT INTO access_events(id,timestamp,identity_verified,operation,outcome)
+    VALUES (?,?,?,'record_list','succeeded')`);
+  const fill = (verified: number, count: number, ageDays: (index: number) => number) => {
+    for (let index = 0; index < count; index++) {
+      insert.run(crypto.randomUUID(), new Date(Date.now() - ageDays(index) * 86_400_000).toISOString(), verified);
+    }
+  };
+  const unsigned = () => service.fetch(`/v1/vaults/${owner.vaultID}/records`, { headers: { "X-EnvBank-Device": "other" } });
+  const check = async (send: () => Promise<Response>, status: number) => {
+    const before = rows();
+    assert.equal((await send()).status, status);
+    const after = rows();
+    const cutoff = new Date(Date.now() - 90 * 86_400_000).toISOString();
+    const known = new Set(before.map((row) => row.sequence));
+    const all = [...before, ...after.filter((row) => !known.has(row.sequence))].filter((row) => row.timestamp >= cutoff);
+    const kept = new Set([...all.filter((row) => row.identity_verified === 1).slice(-10_000),
+      ...all.filter((row) => row.identity_verified === 0).slice(-2_000)].map((row) => row.sequence));
+    assert.deepEqual(after.map((row) => row.sequence), all.map((row) => row.sequence).filter((id) => kept.has(id)));
+  };
+
+  storage.db.exec("BEGIN");
+  // Clocks can move back, so some later events carry an expired timestamp.
+  fill(1, 10_100, (index) => index % 50 === 0 ? 91 : 80);
+  fill(0, 2_050, () => 1);
+  storage.db.exec("COMMIT");
+  service.restart(owner.vaultID);
+  for (let round = 0; round < 3; round++) {
+    await check(() => owner.request("GET", "/records"), 200);
+    await check(unsigned, 401);
+  }
+  fill(1, 200, () => 1);
+  service.restart(owner.vaultID);
+  await check(() => owner.request("GET", "/records"), 200);
+
+  // Just below both limits, a rolled-back event must not count towards them.
+  for (const verified of [0, 1]) {
+    storage.db.prepare(`DELETE FROM access_events WHERE sequence IN (
+      SELECT sequence FROM access_events WHERE identity_verified=? ORDER BY sequence LIMIT 2)`).run(verified);
+  }
+  service.restart(owner.vaultID);
+  await check(() => owner.request("GET", "/records"), 200);
+  await check(unsigned, 401);
+  const transactionSync = storage.transactionSync;
+  storage.transactionSync = (callback) => transactionSync.call(storage, () => {
+    callback();
+    throw new Error("disk error");
+  }) as never;
+  assert.equal((await owner.request("GET", "/records")).status, 500);
+  assert.equal((await unsigned()).status, 401);
+  storage.transactionSync = transactionSync;
+  await check(() => owner.request("GET", "/records"), 200);
+  await check(unsigned, 401);
+  assert.equal(rows().length, 12_000);
+});
+
+test("event pruning reads through indexes and replaces the old one", async () => {
+  const { service, owner } = await vault();
+  const { db } = service.storages.get(owner.vaultID)!;
+  db.exec("CREATE INDEX access_events_sequence ON access_events(sequence DESC)");
+  service.restart(owner.vaultID);
+  assert.equal((await owner.request("GET", "/records")).status, 200);
+  const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'access_events_%' ORDER BY name").all();
+  assert.deepEqual(indexes.map((row) => row.name), ["access_events_timestamp", "access_events_verified"]);
+  for (const query of [
+    "SELECT 1 FROM access_events WHERE timestamp < 'x' LIMIT 1",
+    "SELECT count(*) FROM access_events WHERE identity_verified=1",
+    "SELECT sequence FROM access_events WHERE identity_verified=1 ORDER BY sequence LIMIT 1",
+  ]) {
+    const plan = db.prepare("EXPLAIN QUERY PLAN " + query).all().map((row) => row.detail).join("; ");
+    assert.match(plan, /^SEARCH access_events USING COVERING INDEX [a-z_]+ \([a-z_]+[=<]\?\)$/);
+  }
+});

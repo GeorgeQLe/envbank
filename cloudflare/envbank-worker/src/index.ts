@@ -161,6 +161,10 @@ class IdentityChangedError extends Error {}
 
 export class VaultDurableObject extends DurableObject<Env> {
   private readonly sql: SqlStorage;
+  // Stored events by identity_verified, so that pruning need not count rows on
+  // each request. Null means unknown: a new object, or after a rolled-back
+  // transaction.
+  private eventCounts: [number, number] | null = null;
 
   constructor(state: DurableObjectState, env: Env) {
     super(state, env);
@@ -168,6 +172,8 @@ export class VaultDurableObject extends DurableObject<Env> {
     state.blockConcurrencyWhile(async () => this.migrate());
   }
 
+  // sequence is the row ID, so it needs no index of its own and every index
+  // entry already ends with it.
   private migrate(): void {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS devices (
@@ -196,7 +202,9 @@ CREATE TABLE IF NOT EXISTS access_events (
  identity_id TEXT, identity_verified INTEGER NOT NULL, target_identity_id TEXT,
  operation TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT
 );
-CREATE INDEX IF NOT EXISTS access_events_sequence ON access_events(sequence DESC);
+DROP INDEX IF EXISTS access_events_sequence;
+CREATE INDEX IF NOT EXISTS access_events_timestamp ON access_events(timestamp);
+CREATE INDEX IF NOT EXISTS access_events_verified ON access_events(identity_verified);
 CREATE TABLE IF NOT EXISTS invitations (
  device_id TEXT PRIMARY KEY, protocol_version INTEGER NOT NULL, state TEXT NOT NULL,
  expires_at TEXT NOT NULL, failed_attempts INTEGER NOT NULL DEFAULT 0,
@@ -235,6 +243,7 @@ CREATE TABLE IF NOT EXISTS invitations (
       }
       return failure(404, "not found");
     } catch (error) {
+      this.eventCounts = null;
       if (error instanceof ReplayError) return failure(401, "request nonce already used");
       if (error instanceof IdentityChangedError) return failure(401, "device is no longer active");
       return failure(500, "server state could not be persisted");
@@ -326,6 +335,7 @@ CREATE TABLE IF NOT EXISTS invitations (
         this.audit(identity, operation, "denied", "", reason);
       });
     } catch (error) {
+      this.eventCounts = null;
       if (identity?.verified) throw error;
     }
     return failure(401, message);
@@ -353,13 +363,29 @@ CREATE TABLE IF NOT EXISTS invitations (
     this.sql.exec(`INSERT INTO access_events(id,timestamp,identity_id,identity_verified,target_identity_id,
       operation,outcome,reason) VALUES (?,?,?,?,?,?,?,?)`, randomID(), new Date().toISOString(),
       identity?.identityID ?? null, identity?.verified ? 1 : 0, target || null, operation, outcome, reason || null);
-    this.sql.exec("DELETE FROM access_events WHERE timestamp < ?",
-      new Date(Date.now() - EVENT_MAX_AGE_MS).toISOString());
-    for (const [verified, limit] of [[1, MAX_VERIFIED_EVENTS], [0, MAX_UNVERIFIED_EVENTS]] as const) {
-      this.sql.exec(`DELETE FROM access_events WHERE identity_verified=? AND sequence NOT IN (
-        SELECT sequence FROM access_events WHERE identity_verified=? ORDER BY sequence DESC LIMIT ?
-      )`, verified, verified, limit);
+    if (this.eventCounts) this.eventCounts[identity?.verified ? 1 : 0]++;
+    this.pruneEvents();
+  }
+
+  private pruneEvents(): void {
+    const cutoff = new Date(Date.now() - EVENT_MAX_AGE_MS).toISOString();
+    if (first(this.sql.exec("SELECT 1 AS found FROM access_events WHERE timestamp < ? LIMIT 1", cutoff))) {
+      this.sql.exec("DELETE FROM access_events WHERE timestamp < ?", cutoff);
+      this.eventCounts = null;
     }
+    const counts = this.eventCounts ??= [this.countEvents(0), this.countEvents(1)];
+    for (const [verified, limit] of [[1, MAX_VERIFIED_EVENTS], [0, MAX_UNVERIFIED_EVENTS]] as const) {
+      if (counts[verified] <= limit) continue;
+      this.sql.exec(`DELETE FROM access_events WHERE sequence IN (
+        SELECT sequence FROM access_events WHERE identity_verified=? ORDER BY sequence LIMIT ?
+      )`, verified, counts[verified] - limit);
+      counts[verified] = limit;
+    }
+  }
+
+  private countEvents(verified: 0 | 1): number {
+    return first(this.sql.exec<{ count: number }>(
+      "SELECT count(*) AS count FROM access_events WHERE identity_verified=?", verified))!.count;
   }
 
   private async enrollments(request: Request, _vaultID: string, deviceID: string): Promise<Response> {
