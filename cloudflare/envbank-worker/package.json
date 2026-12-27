@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/protocol.test.ts",
+    "test": "node --experimental-strip-types --test src/*.test.ts",
     "deploy": "wrangler deploy",
     "dev": "wrangler dev"
   },
