@@ -24,6 +24,12 @@ type API struct {
 	Access     *AccessCredentials
 }
 
+// maxResponseBytes bounds memory for one response. Record and object lists are
+// returned whole, so this is also the largest vault a client can read.
+const maxResponseBytes = 64 << 20
+
+var errResponseTooLarge = errors.New("server response exceeds the client size limit")
+
 var ErrAuthenticatedRedirect = errors.New("refusing to follow a redirect for an authenticated request")
 
 func NewAPI(baseURL string) *API {
@@ -258,9 +264,12 @@ func (a *API) do(method, path string, request any, response any, authenticated b
 		return fmt.Errorf("server request failed: %w", err)
 	}
 	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 2<<20))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
 	if err != nil {
 		return err
+	}
+	if len(raw) > maxResponseBytes {
+		return errResponseTooLarge
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		var serverError struct {
