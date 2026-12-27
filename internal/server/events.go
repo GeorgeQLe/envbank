@@ -88,12 +88,12 @@ func (s *Server) insertAccessEvent(tx *sql.Tx, vaultID string, event eventDetail
 	return pruneAccessEvents(tx, vaultID, now)
 }
 
+// pruneAccessEvents runs inside every audited request, so it must not visit
+// table rows that survive. Both steps constrain identity_verified, which lets
+// SQLite use access_events_pruning(vault_id, identity_verified, timestamp,
+// sequence): expiry becomes a range seek and the count reads the index only.
 func pruneAccessEvents(tx *sql.Tx, vaultID string, now time.Time) error {
 	cutoff := now.Add(-eventMaxAge).Format(time.RFC3339Nano)
-	if _, err := tx.Exec(`DELETE FROM access_events
-		WHERE vault_id = ? AND timestamp < ?`, vaultID, cutoff); err != nil {
-		return err
-	}
 	for _, cap := range []struct {
 		verified bool
 		limit    int
@@ -102,11 +102,24 @@ func pruneAccessEvents(tx *sql.Tx, vaultID string, now time.Time) error {
 		{false, maxUnverifiedEvents},
 	} {
 		if _, err := tx.Exec(`DELETE FROM access_events
-			WHERE vault_id = ? AND identity_verified = ? AND sequence NOT IN (
-				SELECT sequence FROM access_events
-				WHERE vault_id = ? AND identity_verified = ?
-				ORDER BY sequence DESC LIMIT ?
-			)`, vaultID, cap.verified, vaultID, cap.verified, cap.limit); err != nil {
+			WHERE vault_id = ? AND identity_verified = ? AND timestamp < ?`,
+			vaultID, cap.verified, cutoff); err != nil {
+			return err
+		}
+		var count int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM access_events
+			WHERE vault_id = ? AND identity_verified = ?`,
+			vaultID, cap.verified).Scan(&count); err != nil {
+			return err
+		}
+		if count <= cap.limit {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM access_events WHERE sequence IN (
+			SELECT sequence FROM access_events
+			WHERE vault_id = ? AND identity_verified = ?
+			ORDER BY sequence LIMIT ?
+		)`, vaultID, cap.verified, count-cap.limit); err != nil {
 			return err
 		}
 	}
