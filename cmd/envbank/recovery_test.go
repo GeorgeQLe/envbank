@@ -149,6 +149,23 @@ func TestRecoveryCLIExportsOfflineAccessAndRestores(t *testing.T) {
 		got.Value != "post-restore-value" {
 		t.Fatal("post-restore write was not readable")
 	}
+	authArgs := []string{"--config", configPath, "--passphrase-file", localPassPath, "POST_RESTORE"}
+	for flags, want := range map[string]string{
+		"--revision=0": "--revision is required",
+		"--revision=2": "POST_RESTORE is at revision 1, not 2",
+	} {
+		if _, _, err := captureRun(t, append([]string{"delete", flags}, authArgs...)); err == nil ||
+			!strings.Contains(err.Error(), want) {
+			t.Fatalf("delete %s = %v, want %q", flags, err, want)
+		}
+	}
+	stdout, _, err = captureRun(t, append([]string{"delete", "--revision=1"}, authArgs...))
+	if err != nil || stdout != "POST_RESTORE deleted (revision 1)\n" {
+		t.Fatalf("delete stdout=%q err=%v", stdout, err)
+	}
+	if findRecord(loadFixtureRecords(t, configPath, localPassPath), "POST_RESTORE") != nil {
+		t.Fatal("deleted value is still listed")
+	}
 	_ = replacement
 }
 

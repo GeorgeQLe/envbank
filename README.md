@@ -228,6 +228,19 @@ The child process and its descendants can read the injected values. On some
 operating systems, privileged local users may also inspect process
 environments.
 
+Delete a value that you no longer need. `list` shows the current revision, and
+the command refuses any other one:
+
+```sh
+./envbank delete --revision 1 \
+  --config .envbank/laptop.json \
+  --passphrase-file /secure/path/envbank-passphrase \
+  API_TOKEN
+```
+
+Deletion does not reach database backups or recovery artifacts, and it does not
+revoke the credential at its provider.
+
 ## Recovery export
 
 Create a recovery passphrase that is separate from the device passphrase, save

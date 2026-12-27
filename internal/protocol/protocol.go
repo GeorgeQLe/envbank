@@ -111,6 +111,10 @@ type PutRecordRequest struct {
 	Blob             secure.Blob `json:"blob"`
 }
 
+type DeleteRecordRequest struct {
+	ExpectedRevision int64 `json:"expected_revision"`
+}
+
 // EncryptedVaultObject is an opaque, encrypted non-record object as seen by
 // the sync service. Object kind, logical key, and payload exist only inside
 // Blob and are therefore unavailable to the service.

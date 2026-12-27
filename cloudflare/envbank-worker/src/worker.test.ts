@@ -44,6 +44,25 @@ test("records round trip with optimistic revisions and survive a restart", async
   assert.deepEqual([records[0].id, records[0].revision, records[0].blob], ["one", 1, testBlob(1)]);
 });
 
+test("records are deleted only at the expected revision", async () => {
+  const { owner } = await vault();
+  await owner.request("PUT", "/records/one", { expected_revision: 0, blob: testBlob() });
+  await expectError(await owner.request("DELETE", "/records/one", {}), 400, "invalid record deletion");
+  await expectError(await owner.request("DELETE", "/records/two", { expected_revision: 1 }), 404, "record not found");
+  await expectError(await owner.request("DELETE", "/records/one", { expected_revision: 2 }), 409, "record revision conflict");
+  assert.equal((await owner.request("DELETE", "/records/one", { expected_revision: 1 })).status, 204);
+  const { events } = await (await owner.request("GET", "/access-events")).json() as { events: Array<Record<string, unknown>> };
+  const deletions = events.filter((event) => event.operation === "record_delete");
+  assert.deepEqual(deletions.map((event) => [event.outcome, event.reason, event.target_identity_id]), [
+    ["succeeded", undefined, undefined],
+    ["rejected", "revision_conflict", undefined],
+    ["rejected", "not_found", undefined],
+    ["rejected", "invalid_request", undefined],
+  ]);
+  assert.deepEqual(await (await owner.request("GET", "/records")).json(), []);
+  assert.equal((await owner.request("PUT", "/records/one", { expected_revision: 0, blob: testBlob(2) })).status, 200);
+});
+
 test("vault objects can be written, read and deleted at the expected revision", async () => {
   const { owner } = await vault();
   const modified_at = "2026-08-16T20:00:00Z";

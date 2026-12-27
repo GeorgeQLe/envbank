@@ -103,6 +103,8 @@ func run(args []string) error {
 		return listSecrets(args[1:])
 	case "get":
 		return getSecret(args[1:])
+	case "delete":
+		return deleteSecret(args[1:])
 	case "due":
 		return dueSecrets(args[1:])
 	case "run":
@@ -185,6 +187,7 @@ Usage:
   envbank generate [--length 24] [--lowercase=true] [--uppercase=true] [--digits=true] [--symbols=true] [--replace] [--rotate-days N] [auth flags] NAME
   envbank list [auth flags]
   envbank get NAME [auth flags]
+  envbank delete --revision N [auth flags] NAME         # revision from list
   envbank due [--notify] [auth flags]
   envbank run [auth flags] -- COMMAND [ARGS...]
   envbank agent-broker [--socket PATH] [--idle-lock 30m] [--max-lifetime 12h] [auth flags]  # owner terminal
@@ -1715,6 +1718,42 @@ func getSecret(args []string) error {
 			fmt.Print(record.Value)
 			return nil
 		}
+	}
+	return errors.New("secret not found")
+}
+
+// deleteSecret requires the revision shown by list, so that a mistyped name or
+// a value changed by another device is not deleted.
+func deleteSecret(args []string) error {
+	fs := flag.NewFlagSet("delete", flag.ContinueOnError)
+	revision := fs.Int64("revision", 0, "current revision, as shown by envbank list")
+	auth := addAuthFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 || !validEnvName(fs.Arg(0)) {
+		return errors.New("exactly one valid environment variable NAME is required")
+	}
+	if *revision < 1 {
+		return errors.New("--revision is required; envbank list shows the current revision")
+	}
+	name := fs.Arg(0)
+	api, vaultKey, records, err := loadRecordsWithAuth(auth)
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		if record.Name != name {
+			continue
+		}
+		if record.Revision != *revision {
+			return fmt.Errorf("%s is at revision %d, not %d; nothing was deleted", name, record.Revision, *revision)
+		}
+		if err := api.DeleteRecord(secure.RecordID(vaultKey, name), *revision); err != nil {
+			return err
+		}
+		fmt.Printf("%s deleted (revision %d)\n", name, *revision)
+		return nil
 	}
 	return errors.New("secret not found")
 }

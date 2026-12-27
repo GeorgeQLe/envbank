@@ -141,6 +141,11 @@ func (a *API) PutRecord(recordID string, request protocol.PutRecordRequest) (pro
 	return response, err
 }
 
+func (a *API) DeleteRecord(recordID string, expectedRevision int64) error {
+	return a.do(http.MethodDelete, a.vaultPath()+"/records/"+url.PathEscape(recordID),
+		protocol.DeleteRecordRequest{ExpectedRevision: expectedRevision}, nil, true)
+}
+
 func (a *API) ListVaultObjects() ([]protocol.EncryptedVaultObject, error) {
 	var response []protocol.EncryptedVaultObject
 	err := a.do(http.MethodGet, a.vaultPath()+"/objects", nil, &response, true)

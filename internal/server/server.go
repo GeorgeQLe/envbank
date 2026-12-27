@@ -120,7 +120,7 @@ func migrateSchema(db *sql.DB) error {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read database schema version: %w", err)
 	}
-	if version > 6 {
+	if version > 7 {
 		return fmt.Errorf("unsupported server database version %d", version)
 	}
 	if version == 1 {
@@ -188,18 +188,7 @@ PRAGMA user_version = 5;`); err != nil {
 			return fmt.Errorf("begin database migration: %w", err)
 		}
 		defer tx.Rollback()
-		if _, err := tx.Exec(`ALTER TABLE access_events RENAME TO access_events_v5;
-		DROP INDEX access_events_vault_sequence;
-		DROP INDEX access_events_pruning;
-` + accessEventsSchema + `
-		INSERT INTO access_events(
-			sequence, id, vault_id, timestamp, identity_id, identity_verified,
-			target_identity_id, operation, outcome, reason
-		)
-		SELECT sequence, id, vault_id, timestamp, identity_id, identity_verified,
-			target_identity_id, operation, outcome, reason
-		FROM access_events_v5 ORDER BY sequence;
-		DROP TABLE access_events_v5;
+		if _, err := tx.Exec(rebuildAccessEvents + `
 		CREATE TABLE IF NOT EXISTS vault_objects (
 			vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
 			id TEXT NOT NULL,
@@ -214,9 +203,23 @@ PRAGMA user_version = 5;`); err != nil {
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("commit database migration: %w", err)
 		}
-		return nil
+		version = 6
 	}
 	if version == 6 {
+		tx, err := db.Begin()
+		if err != nil {
+			return fmt.Errorf("begin database migration: %w", err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(rebuildAccessEvents + "\nPRAGMA user_version = 7;"); err != nil {
+			return fmt.Errorf("migrate database schema to version 7: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit database migration: %w", err)
+		}
+		return nil
+	}
+	if version == 7 {
 		return nil
 	}
 	tx, err := db.Begin()
@@ -278,7 +281,7 @@ CREATE TABLE nonces (
 );
 CREATE INDEX nonces_created_at ON nonces(created_at);
 ` + accessEventsSchema + invitationTableSchema + `
-PRAGMA user_version = 6;`
+PRAGMA user_version = 7;`
 	if _, err := tx.Exec(schema); err != nil {
 		return fmt.Errorf("create database schema: %w", err)
 	}
@@ -331,6 +334,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.revokeDevice(w, r, vaultID, parts[4])
 	case len(parts) == 4 && parts[3] == "records" && r.Method == http.MethodGet:
 		s.listRecords(w, r, vaultID)
+	case len(parts) == 5 && parts[3] == "records" && r.Method == http.MethodDelete:
+		s.deleteRecord(w, r, parts[2], parts[4])
 	case len(parts) == 5 && parts[3] == "records" && r.Method == http.MethodPut:
 		s.putRecord(w, r, vaultID, parts[4])
 	case len(parts) == 4 && parts[3] == "objects" && r.Method == http.MethodGet:
@@ -841,6 +846,63 @@ func (s *Server) putRecord(w http.ResponseWriter, r *http.Request, vaultID, reco
 		return
 	}
 	writeJSON(w, http.StatusOK, record)
+}
+
+func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request, vaultID, recordID string) {
+	body, ok := readBody(w, r, s.maxBytes)
+	if !ok {
+		return
+	}
+	tx, ok := s.begin(w)
+	if !ok {
+		return
+	}
+	defer tx.Rollback()
+	auth, authenticated := s.authenticateDevice(w, r, tx, vaultID, body, "record_delete", false)
+	if !authenticated {
+		return
+	}
+	var request protocol.DeleteRecordRequest
+	if json.Unmarshal(body, &request) != nil || request.ExpectedRevision < 1 {
+		s.rejectEvent(w, tx, vaultID, auth, "", http.StatusBadRequest,
+			"invalid record deletion", "invalid_request")
+		return
+	}
+	result, err := tx.Exec(`DELETE FROM records
+		WHERE vault_id = ? AND id = ? AND revision = ?`, vaultID, recordID, request.ExpectedRevision)
+	if err != nil {
+		writePersistError(w)
+		return
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		writePersistError(w)
+		return
+	}
+	if deleted != 1 {
+		var current int64
+		err := tx.QueryRow(`SELECT revision FROM records
+			WHERE vault_id = ? AND id = ?`, vaultID, recordID).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) {
+			s.rejectEvent(w, tx, vaultID, auth, "", http.StatusNotFound,
+				"record not found", "not_found")
+			return
+		}
+		if err != nil {
+			writePersistError(w)
+			return
+		}
+		s.rejectEvent(w, tx, vaultID, auth, "", http.StatusConflict,
+			fmt.Sprintf("revision conflict: current revision is %d", current), "revision_conflict")
+		return
+	}
+	if !s.finishEvent(w, tx, vaultID, eventDetails{
+		identityID: auth.identityID, identityVerified: true,
+		operation: auth.operation, outcome: "succeeded",
+	}) {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) listVaultObjects(w http.ResponseWriter, r *http.Request, vaultID string) {
