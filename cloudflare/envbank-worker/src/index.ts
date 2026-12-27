@@ -607,18 +607,26 @@ CREATE TABLE IF NOT EXISTS invitations (
       return json(200, records);
     }
     if (request.method === "DELETE" && recordID) {
+      // Match the server's outcomes without treating a record as a device.
+      const reject = (status: number, message: string, reason: string) => {
+        this.ctx.storage.transactionSync(() => {
+          this.reserve(auth);
+          this.audit(auth, "record_delete", "rejected", "", reason);
+        });
+        return failure(status, message);
+      };
       let value: Json;
-      try { value = JSON.parse(new TextDecoder().decode(body)) as Json; } catch { return failure(400, "invalid JSON request"); }
+      try { value = JSON.parse(new TextDecoder().decode(body)) as Json; } catch { return reject(400, "invalid JSON request", "invalid_request"); }
       if (!Number.isSafeInteger(value?.expected_revision) || (value.expected_revision as number) < 1) {
-        return failure(400, "invalid record deletion");
+        return reject(400, "invalid record deletion", "invalid_request");
       }
       const current = first(this.sql.exec<{ revision: number }>("SELECT revision FROM records WHERE id=?", recordID));
-      if (!current) return failure(404, "record not found");
-      if (current.revision !== value.expected_revision) return failure(409, "record revision conflict");
+      if (!current) return reject(404, "record not found", "not_found");
+      if (current.revision !== value.expected_revision) return reject(409, "record revision conflict", "revision_conflict");
       this.ctx.storage.transactionSync(() => {
         this.reserve(auth);
         this.sql.exec("DELETE FROM records WHERE id=? AND revision=?", recordID, value.expected_revision as number);
-        this.audit(auth, "record_delete", "succeeded", recordID);
+        this.audit(auth, "record_delete");
       });
       return new Response(null, { status: 204, headers: responseHeaders });
     }
