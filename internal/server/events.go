@@ -23,7 +23,7 @@ CREATE TABLE access_events (
 	operation TEXT NOT NULL CHECK (operation IN (
 		'enrollment_request', 'enrollment_list', 'enrollment_status',
 		'enrollment_approval', 'device_list', 'device_revocation',
-		'record_list', 'record_update', 'event_list',
+		'record_list', 'record_update', 'record_delete', 'event_list',
 		'invitation_creation', 'invitation_list', 'invitation_status',
 		'invitation_approval', 'invitation_rejection', 'invitation_cancellation',
 		'invitation_expiry', 'object_list', 'object_read', 'object_update',
@@ -42,6 +42,23 @@ CREATE TABLE access_events (
 CREATE INDEX access_events_vault_sequence ON access_events(vault_id, sequence DESC);
 CREATE INDEX access_events_pruning
 	ON access_events(vault_id, identity_verified, timestamp, sequence);
+`
+
+// rebuildAccessEvents recreates the table with the current CHECK constraints
+// and keeps every event.
+const rebuildAccessEvents = `
+ALTER TABLE access_events RENAME TO access_events_old;
+DROP INDEX access_events_vault_sequence;
+DROP INDEX access_events_pruning;
+` + accessEventsSchema + `
+INSERT INTO access_events(
+	sequence, id, vault_id, timestamp, identity_id, identity_verified,
+	target_identity_id, operation, outcome, reason
+)
+SELECT sequence, id, vault_id, timestamp, identity_id, identity_verified,
+	target_identity_id, operation, outcome, reason
+FROM access_events_old ORDER BY sequence;
+DROP TABLE access_events_old;
 `
 
 const (

@@ -2,7 +2,7 @@
 
 set -Eeuo pipefail
 
-readonly EXPECTED_SCHEMA_VERSION=6
+readonly EXPECTED_SCHEMA_VERSION=7
 readonly SQLITE_BIN=/usr/bin/sqlite3
 readonly CURL_BIN=/usr/bin/curl
 

@@ -215,6 +215,19 @@ printf '%s' "$VALUE_FROM_A_TRUSTED_SOURCE" |
     API_TOKEN
 ```
 
+Delete a value that you no longer need. `list` shows the current revision, and
+the command refuses any other one:
+
+```sh
+./envbank delete --revision 1 \
+  --config .envbank/laptop.json \
+  --passphrase-file /secure/path/envbank-passphrase \
+  API_TOKEN
+```
+
+Deletion does not reach database backups or recovery artifacts, and it does not
+revoke the credential at its provider.
+
 Use the variables without creating a plaintext file:
 
 ```sh

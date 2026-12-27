@@ -225,7 +225,7 @@ CREATE TABLE IF NOT EXISTS invitations (
       if (resource === "devices" && (parts.length === 4 && request.method === "GET" ||
           parts.length === 5 && request.method === "DELETE")) return await this.devices(request, vaultID, itemID);
       if (resource === "records" && (parts.length === 4 && request.method === "GET" ||
-          parts.length === 5 && request.method === "PUT")) return await this.records(request, vaultID, itemID);
+          parts.length === 5 && ["PUT", "DELETE"].includes(request.method))) return await this.records(request, vaultID, itemID);
       if (resource === "objects" && (parts.length === 4 && request.method === "GET" ||
           parts.length === 5 && ["GET", "PUT", "DELETE"].includes(request.method))) {
         return await this.objects(request, vaultID, itemID);
@@ -597,13 +597,30 @@ CREATE TABLE IF NOT EXISTS invitations (
     const read = await readBody(request);
     if (read instanceof Response) return read;
     const body = read;
-    const auth = await this.authenticate(request, body, request.method === "GET" ? "record_list" : "record_update");
+    const auth = await this.authenticate(request, body, request.method === "GET" ? "record_list" :
+      request.method === "DELETE" ? "record_delete" : "record_update");
     if (auth instanceof Response) return auth;
     if (request.method === "GET" && !recordID) {
       const records = [...this.sql.exec<Json>("SELECT id,revision,blob,modified_at FROM records ORDER BY id")]
         .map(storedJSON);
       this.ctx.storage.transactionSync(() => { this.reserve(auth); this.audit(auth, "record_list"); });
       return json(200, records);
+    }
+    if (request.method === "DELETE" && recordID) {
+      let value: Json;
+      try { value = JSON.parse(new TextDecoder().decode(body)) as Json; } catch { return failure(400, "invalid JSON request"); }
+      if (!Number.isSafeInteger(value?.expected_revision) || (value.expected_revision as number) < 1) {
+        return failure(400, "invalid record deletion");
+      }
+      const current = first(this.sql.exec<{ revision: number }>("SELECT revision FROM records WHERE id=?", recordID));
+      if (!current) return failure(404, "record not found");
+      if (current.revision !== value.expected_revision) return failure(409, "record revision conflict");
+      this.ctx.storage.transactionSync(() => {
+        this.reserve(auth);
+        this.sql.exec("DELETE FROM records WHERE id=? AND revision=?", recordID, value.expected_revision as number);
+        this.audit(auth, "record_delete", "succeeded", recordID);
+      });
+      return new Response(null, { status: 204, headers: responseHeaders });
     }
     if (request.method === "PUT" && recordID) {
       let value: Json;
