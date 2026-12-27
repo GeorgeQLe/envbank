@@ -117,3 +117,47 @@ test("access events are listed newest first in pages", async () => {
   assert.deepEqual(second.events.map((event) => event.operation), ["record_list"]);
   await expectError(await owner.request("GET", "/access-events?limit=0"), 400, "limit must be between 1 and 500");
 });
+
+test("denied requests are recorded like the Go service records them", async () => {
+  const { service, owner } = await vault();
+  const phone = await TestDevice.create(service, "phone");
+  phone.vaultID = owner.vaultID;
+  const enrolled = await service.fetch(`/v1/vaults/${owner.vaultID}/enrollments`, {
+    method: "POST", body: JSON.stringify(phone.publicKeys()),
+  });
+  phone.id = (await enrolled.json() as { device: { id: string } }).device.id;
+  const path = `/v1/vaults/${owner.vaultID}/records`;
+  const send = async (headers: Record<string, string>) => assert.equal((await service.fetch(path, { headers })).status, 401);
+
+  await send({ "X-EnvBank-Device": "made-up" });
+  await send(await owner.headers("PUT", path, ""));
+  await send(await owner.headers("GET", path, "", Date.now() - 6 * 60_000));
+  const pending = await phone.headers("GET", path, "");
+  await send(pending);
+  await send(pending);
+  assert.equal((await owner.request("POST", `/enrollments/${phone.id}`, {
+    envelope: { version: 1, ephemeral_key: owner.wrappingPublic, blob: testBlob() },
+  })).status, 200);
+  assert.equal((await owner.request("DELETE", `/devices/${phone.id}`)).status, 200);
+  await send(await phone.headers("GET", path, ""));
+
+  const { events } = await (await owner.request("GET", "/access-events")).json() as { events: Array<Record<string, unknown>> };
+  const denied = events.filter((event) => event.outcome === "denied").reverse();
+  assert.deepEqual(denied.map((event) => [event.reason, event.identity_id, event.identity_verified, event.operation]), [
+    ["unknown_device", undefined, false, "record_list"],
+    ["invalid_signature", owner.id, false, "record_list"],
+    ["stale_timestamp", owner.id, true, "record_list"],
+    ["pending_device", phone.id, true, "record_list"],
+    ["replay", phone.id, true, "record_list"],
+    ["revoked_device", phone.id, true, "record_list"],
+  ]);
+});
+
+test("a revoked device is reported only to a caller that can sign for it", async () => {
+  const { service, owner } = await vault();
+  const storage = service.storages.get(owner.vaultID)!;
+  storage.db.prepare("UPDATE devices SET revoked_at=? WHERE id=?").run("2026-01-01T00:00:00Z", owner.id);
+  await expectError(await service.fetch(`/v1/vaults/${owner.vaultID}/records`, { headers: { "X-EnvBank-Device": owner.id } }),
+    401, "invalid request signature");
+  await expectError(await owner.request("GET", "/records"), 401, "device revoked");
+});
