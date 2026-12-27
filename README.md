@@ -224,6 +224,10 @@ Use the variables without creating a plaintext file:
   -- your-development-command
 ```
 
+The child process and its descendants can read the injected values. On some
+operating systems, privileged local users may also inspect process
+environments.
+
 Delete a value that you no longer need. `list` shows the current revision, and
 the command refuses any other one:
 
@@ -236,10 +240,6 @@ the command refuses any other one:
 
 Deletion does not reach database backups or recovery artifacts, and it does not
 revoke the credential at its provider.
-
-The child process and its descendants can read the injected values. On some
-operating systems, privileged local users may also inspect process
-environments.
 
 ## Recovery export
 
